@@ -99,6 +99,57 @@ class Scenario(BaseScenario):
             else:
                 agent.color = np.array([0.9, 0.2, 0.2])
 
+    def seeker_potential(self, agent, world):
+        if agent.hasFlag:
+            # Goal: return to home base
+            target = world.spawn_zones[agent.team]
+
+        else:
+            # Goal: reach the enemy flag
+            enemy_flag = next(
+                flag for flag in world.landmarks
+                if flag.team != agent.team
+            )
+
+            target = enemy_flag.state.p_pos
+
+        distance = np.linalg.norm(agent.state.p_pos - target)
+
+        return -distance
+    
+    def guard_potential(self, agent, world):
+        own_flag = next(
+            flag for flag in world.landmarks
+            if flag.team == agent.team
+        )
+
+        flag_dist = self.distance(agent, own_flag)
+
+        invaders = [
+            other for other in world.agents
+            if other.team != agent.team
+            and other.role == "seeker"
+            and self.on_territory(other, agent.team)
+        ]
+
+        if invaders:
+            invader_dist = min(
+                self.distance(agent, other)
+                for other in invaders
+            )
+
+            return -0.3 * flag_dist - 0.7 * invader_dist
+
+        return -0.3 * flag_dist
+    
+    def potential(self, agent, world):
+        if world.game_over:
+            return 0.0
+        if agent.role == "seeker":
+            return self.seeker_potential(agent, world)
+
+        return self.guard_potential(agent, world)
+
     def reward(self, agent, world):
         # shared team reward for baseline
         base_r = 0.0
@@ -116,19 +167,44 @@ class Scenario(BaseScenario):
 
         event_r = 0.0
         team = agent.team
-
         if reward_mode in ("event", "full"):
+
             step_pickups = world.step_events[f"{team}_pickup"]
             step_tags = world.step_events[f"{team}_tag"]
-            event_r += 0.20*step_pickups + 0.15*step_tags
 
+            event_r = 0.20 * step_pickups + 0.15 * step_tags
+
+        # Potential-based shaping rewards
+        if reward_mode in ("potential", "full"):
+
+            gamma = 0.99
+            shaping_weight = 0.1
+
+            teammates = [
+                other for other in world.agents
+                if other.team == agent.team
+            ]
+
+            for other in teammates:
+
+                old_phi = world.previous_potentials[other.name]
+                new_phi = self.potential(other, world)
+
+                shaping_r += gamma * new_phi - old_phi
+
+            shaping_r *= shaping_weight
+
+        # Reset event counters after all agents receive rewards
         if agent is world.agents[-1]:
             world.step_events["blue_pickup"] = 0
             world.step_events["red_pickup"] = 0
             world.step_events["blue_tag"] = 0
             world.step_events["red_tag"] = 0
 
-        return base_r + event_r
+        return base_r + event_r + shaping_r
+        
+        
+
 
     def observation(self, agent, world):
 
