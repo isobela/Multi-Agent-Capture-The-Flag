@@ -26,6 +26,12 @@ class Scenario(BaseScenario):
             agent.max_speed = 1.0
             agent.hasFlag = False
 
+            agent.step_pickup = 0
+            agent.step_tag = 0
+            agent.step_tagged = 0
+            agent.step_dropped_flag = 0
+
+
             agent.color = (
                 np.array([0.2, 0.4, 0.9]) if agent.team == "blue"
                 else np.array([0.9, 0.2, 0.2]))
@@ -59,12 +65,7 @@ class Scenario(BaseScenario):
         world.flag_carrier = None
         world.pickup_count = {"blue": 0, "red": 0}
         world.tag_count = {"blue": 0, "red": 0}
-        world.step_events = {
-            "blue_pickup": 0,
-            "red_pickup": 0,
-            "blue_tag": 0,
-            "red_tag": 0,
-        }
+        world.drop_count = {"blue": 0, "red": 0}
 
         # Initialize flags
         for flag in world.landmarks:
@@ -92,6 +93,10 @@ class Scenario(BaseScenario):
             agent.state.p_vel = np.zeros(world.dim_p)
             agent.state.c = np.zeros(world.dim_c)
             agent.hasFlag = False
+            agent.step_pickup = 0
+            agent.step_tag = 0
+            agent.step_tagged = 0
+            agent.step_dropped_flag = 0
 
             # Set colors
             if agent.team == "blue":
@@ -167,6 +172,14 @@ class Scenario(BaseScenario):
 
         event_r = 0.0
         team = agent.team
+
+        if reward_mode in ("event"):
+            event_r +=0.1 * getattr(agent, "step_pickup", 0)
+            event_r +=0.1 * getattr(agent, "step_tag", 0)
+            event_r -= 0.05 * getattr(agent, "step_tagged", 0)
+            event_r -= 0.05 * getattr(agent, "step_dropped_flag", 0)
+
+        #reset per-agent and team step counters after the last agent is querried    
         if reward_mode in ("event", "full"):
 
             step_pickups = world.step_events[f"{team}_pickup"]
@@ -196,10 +209,12 @@ class Scenario(BaseScenario):
 
         # Reset event counters after all agents receive rewards
         if agent is world.agents[-1]:
-            world.step_events["blue_pickup"] = 0
-            world.step_events["red_pickup"] = 0
-            world.step_events["blue_tag"] = 0
-            world.step_events["red_tag"] = 0
+
+            for a in world.agents:
+                a.step_pickup = 0
+                a.step_tag = 0
+                a.step_tagged = 0
+                a.step_dropped_flag = 0
 
         return base_r + event_r + shaping_r
         
@@ -263,6 +278,20 @@ class Scenario(BaseScenario):
         )
         agent.state.p_vel = np.zeros(world.dim_p)
 
+    def guard_territory(self, guard):
+        #enforce guards to stay on their team's sides
+        if guard.team == "blue":
+            if guard.state.p_pos[0] > 0.0:
+                guard.state.p_pos[0] = 0.0
+                if guard.state.p_vel[0] > 0.0:
+                    guard.state.p_vel[0] = 0.0
+
+        else:
+            if guard.state.p_pos[0] < 0.0:
+                guard.state.p_pos[0] = 0.0
+                if guard.state.p_vel[0] < 0.0:
+                    guard.state.p_vel[0] = 0.0    
+
     def update_game(self, world):
         if world.game_over:
             return
@@ -271,15 +300,15 @@ class Scenario(BaseScenario):
         # Keep agents within the playable area
         for agent in world.agents:
             agent.state.p_pos = np.clip(agent.state.p_pos,-1.0,1.0)
+            if agent.role == "guard":
+                self.guard_territory(agent)
 
         # 1. Guards tag opposing seekers
         for guard in world.agents:
             if guard.role != "guard":
                 continue
             for seeker in world.agents:
-                if seeker.role != "seeker":
-                    continue
-                if seeker.team == guard.team:
+                if seeker.role != "seeker" or seeker.team == guard.team:
                     continue
                 # Both must be on the guard's territory
                 if not self.on_territory(guard, guard.team):
@@ -290,9 +319,13 @@ class Scenario(BaseScenario):
                     # If seeker carries a flag, return it
                     if seeker.hasFlag:
                         self.drop_flag(world, seeker)
+                        print(f"Drop!!! {seeker.name} dropped flag")
+
+                    guard.step_tag +=1
+                    seeker.step_tagged +=1
 
                     world.tag_count[guard.team] +=1
-                    world.step_events[f"{guard.team}_tag"] +=1    
+                    
                     
                     print(f"Tag!!! {guard.name} tagged {seeker.name}")
                     self.respawn(seeker, world)
@@ -300,11 +333,7 @@ class Scenario(BaseScenario):
 
         # 2. Seekers pick up opposing flags
         for seeker in world.agents:
-            if seeker.role != "seeker":
-                continue
-            if seeker in tagged_seekers:
-                continue
-            if seeker.hasFlag:
+            if seeker.role != "seeker" or seeker in tagged_seekers or seeker.hasFlag:
                 continue
             for flag in world.landmarks:
                 if flag.team == seeker.team:
@@ -314,8 +343,10 @@ class Scenario(BaseScenario):
                 if self.distance(seeker, flag) < 0.1:
                     seeker.hasFlag = True
                     flag.carrier = seeker
+
+                    seeker.step_pickup +=1
+
                     world.pickup_count[seeker.team] += 1
-                    world.step_events[f"{seeker.team}_pickup"]+=1
 
                     print(f"pickup!!! {seeker.name} picked up {flag.name}")
 
@@ -337,13 +368,18 @@ class Scenario(BaseScenario):
                 flag.state.p_pos = flag.carrier.state.p_pos.copy()
 
     def drop_flag(self, world, seeker):
+        dropped_any = True
         for flag in world.landmarks:
             if flag.carrier is seeker:
                 flag.state.p_pos = seeker.state.p_pos.copy()
                 flag.state.p_vel = np.zeros(world.dim_p)
                 flag.carrier = None
+                dropped_any = True
 
-        seeker.hasFlag = False
+        if dropped_any:
+            seeker.hasFlag = False
+            seeker.step_dropped_flag += 1
+            world.drop_count[seeker.team] += 1
 
     def done(self, agent, world):
         return world.game_over
