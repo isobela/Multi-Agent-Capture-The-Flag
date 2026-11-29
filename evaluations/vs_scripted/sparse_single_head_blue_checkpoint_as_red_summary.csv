@@ -1,0 +1,2 @@
+episodes,scripted_blue_wins,sparse_single_head_blue_checkpoint_as_red_wins,scripted_blue_avg_aux_reward,sparse_single_head_blue_checkpoint_as_red_avg_aux_reward,draws,draw_rate,scripted_blue_win_rate,sparse_single_head_blue_checkpoint_as_red_win_rate,dist,reward_mode
+100,0,0,0.006,0.009000000000000001,100,1.0,0.0,0.0,deterministic,event

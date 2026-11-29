@@ -65,12 +65,7 @@ class Scenario(BaseScenario):
         world.flag_carrier = None
         world.pickup_count = {"blue": 0, "red": 0}
         world.tag_count = {"blue": 0, "red": 0}
-        world.step_events = {
-            "blue_pickup": 0,
-            "red_pickup": 0,
-            "blue_tag": 0,
-            "red_tag": 0,
-        }
+        world.drop_count = {"blue": 0, "red": 0}
 
         # Initialize flags
         for flag in world.landmarks:
@@ -127,7 +122,7 @@ class Scenario(BaseScenario):
         event_r = 0.0
         team = agent.team
 
-        if reward_mode in ("event", "full"):
+        if reward_mode in ("event"):
             event_r +=0.1 * getattr(agent, "step_pickup", 0)
             event_r +=0.1 * getattr(agent, "step_tag", 0)
             event_r -= 0.05 * getattr(agent, "step_tagged", 0)
@@ -141,11 +136,6 @@ class Scenario(BaseScenario):
                 a.step_tag = 0
                 a.step_tagged = 0
                 a.step_dropped_flag = 0
-
-            world.step_events["blue_pickup"] = 0
-            world.step_events["red_pickup"] = 0
-            world.step_events["blue_tag"] = 0
-            world.step_events["red_tag"] = 0
 
         return base_r + event_r
 
@@ -247,14 +237,13 @@ class Scenario(BaseScenario):
                     # If seeker carries a flag, return it
                     if seeker.hasFlag:
                         self.drop_flag(world, seeker)
-                        seeker.step_dropped_flag += 1
                         print(f"Drop!!! {seeker.name} dropped flag")
 
                     guard.step_tag +=1
                     seeker.step_tagged +=1
 
                     world.tag_count[guard.team] +=1
-                    world.step_events[f"{guard.team}_tag"] +=1    
+                    
                     
                     print(f"Tag!!! {guard.name} tagged {seeker.name}")
                     self.respawn(seeker, world)
@@ -276,7 +265,6 @@ class Scenario(BaseScenario):
                     seeker.step_pickup +=1
 
                     world.pickup_count[seeker.team] += 1
-                    world.step_events[f"{seeker.team}_pickup"]+=1
 
                     print(f"pickup!!! {seeker.name} picked up {flag.name}")
 
@@ -298,13 +286,18 @@ class Scenario(BaseScenario):
                 flag.state.p_pos = flag.carrier.state.p_pos.copy()
 
     def drop_flag(self, world, seeker):
+        dropped_any = True
         for flag in world.landmarks:
             if flag.carrier is seeker:
                 flag.state.p_pos = seeker.state.p_pos.copy()
                 flag.state.p_vel = np.zeros(world.dim_p)
                 flag.carrier = None
+                dropped_any = True
 
-        seeker.hasFlag = False
+        if dropped_any:
+            seeker.hasFlag = False
+            seeker.step_dropped_flag += 1
+            world.drop_count[seeker.team] += 1
 
     def done(self, agent, world):
         return world.game_over
