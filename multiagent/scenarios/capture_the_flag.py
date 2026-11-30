@@ -19,7 +19,7 @@ class Scenario(BaseScenario):
             agent.role = "seeker" if i % 4 < 2 else "guard" # i = 0,1,4,5 are seekers & i = 2,3,6,7 are guards
             agent.name = f"{agent.team} {agent.role} {i}"
 
-            agent.collide = True
+            agent.collide = False
             agent.silent = True
             agent.size = 0.05
             agent.accel = 3.0
@@ -67,6 +67,9 @@ class Scenario(BaseScenario):
         world.tag_count = {"blue": 0, "red": 0}
         world.drop_count = {"blue": 0, "red": 0}
 
+        world.step_count = 0
+        world.max_steps = 200
+
         # Initialize flags
         for flag in world.landmarks:
             if flag.team == "blue":
@@ -104,23 +107,30 @@ class Scenario(BaseScenario):
             else:
                 agent.color = np.array([0.9, 0.2, 0.2])
 
+        world.previous_potentials = {
+        agent.name: self.potential(agent, world)
+        for agent in world.agents}
+
+        world.current_potentials = world.previous_potentials.copy()
+
     def seeker_potential(self, agent, world):
+
+        home = world.spawn_zones[agent.team]
+
         if agent.hasFlag:
-            # Goal: return to home base
-            target = world.spawn_zones[agent.team]
+            return -np.linalg.norm(agent.state.p_pos - home)
 
-        else:
-            # Goal: reach the enemy flag
-            enemy_flag = next(
-                flag for flag in world.landmarks
-                if flag.team != agent.team
-            )
+        enemy_flag = next(
+            flag for flag in world.landmarks
+            if flag.team != agent.team
+        )
 
-            target = enemy_flag.state.p_pos
+        flag_pos = enemy_flag.state.p_pos
 
-        distance = np.linalg.norm(agent.state.p_pos - target)
-
-        return -distance
+        return -(
+            np.linalg.norm(agent.state.p_pos - flag_pos)
+            + np.linalg.norm(flag_pos - home)
+        )
     
     def guard_potential(self, agent, world):
         own_flag = next(
@@ -156,68 +166,95 @@ class Scenario(BaseScenario):
         return self.guard_potential(agent, world)
 
     def reward(self, agent, world):
-        # shared team reward for baseline
+
+        # Shared team reward
         base_r = 0.0
-        if getattr(world, "game_over", False):
+
+        if world.game_over:
             if world.winner == agent.team:
                 base_r = 1.0
             elif world.winner is not None:
                 base_r = -1.0
-            else:
-                base_r = 0.0
 
         reward_mode = getattr(world, "reward_mode", "sparse")
+
+        # A: Sparse baseline
         if reward_mode == "sparse":
             return base_r
 
-        event_r = 0.0
-        team = agent.team
+        # B: Individual event bonuses 
+        elif reward_mode == "event":
 
-        if reward_mode in ("event"):
-            event_r +=0.1 * getattr(agent, "step_pickup", 0)
-            event_r +=0.1 * getattr(agent, "step_tag", 0)
-            event_r -= 0.05 * getattr(agent, "step_tagged", 0)
-            event_r -= 0.05 * getattr(agent, "step_dropped_flag", 0)
+            event_r = 0.0
 
-        #reset per-agent and team step counters after the last agent is querried    
-        if reward_mode in ("event", "full"):
+            event_r += 0.1 * agent.step_pickup
+            event_r += 0.1 * agent.step_tag
+            event_r -= 0.05 * agent.step_tagged
+            event_r -= 0.05 * agent.step_dropped_flag
 
-            step_pickups = world.step_events[f"{team}_pickup"]
-            step_tags = world.step_events[f"{team}_tag"]
+            return base_r + event_r
 
-            event_r = 0.20 * step_pickups + 0.15 * step_tags
-
-        # Potential-based shaping rewards
-        if reward_mode in ("potential", "full"):
+        # C: Individual potential-based shaping
+        elif reward_mode == "potential":
 
             gamma = 0.99
             shaping_weight = 0.1
 
-            teammates = [
-                other for other in world.agents
-                if other.team == agent.team
-            ]
+            old_phi = world.previous_potentials[agent.name]
+            new_phi = world.current_potentials[agent.name]
 
-            for other in teammates:
+            shaping_r = shaping_weight * (gamma * new_phi - old_phi)
 
-                old_phi = world.previous_potentials[other.name]
-                new_phi = self.potential(other, world)
-
-                shaping_r += gamma * new_phi - old_phi
-
-            shaping_r *= shaping_weight
-
-        # Reset event counters after all agents receive rewards
-        if agent is world.agents[-1]:
-
-            for a in world.agents:
-                a.step_pickup = 0
-                a.step_tag = 0
-                a.step_tagged = 0
-                a.step_dropped_flag = 0
-
-        return base_r + event_r + shaping_r
+            return base_r + shaping_r
         
+        elif reward_mode == "debug":
+            if agent.role != "seeker":
+                return base_r
+
+            home = world.spawn_zones[agent.team]
+
+            enemy_flag = next(
+                flag for flag in world.landmarks
+                if flag.team != agent.team
+            )
+
+            # 1. Reward based on current objective
+            if agent.hasFlag:
+                distance = np.linalg.norm(agent.state.p_pos - home)
+                navigation_r = 0.3 * (1.0 - distance)
+            else:
+                distance = self.distance(agent, enemy_flag)
+                navigation_r = -0.1 * distance
+
+            # 2. Discourage getting close to enemy guards
+            avoidance_r = 0.0
+
+            for guard in world.agents:
+                if guard.role == "guard" and guard.team != agent.team:
+                    if self.on_territory(agent, guard.team):
+                        guard_dist = self.distance(agent, guard)
+
+                        if guard_dist < 0.25:
+                            avoidance_r -= 0.2 * (1.0 - guard_dist / 0.25)
+
+            # 3. Penalize getting tagged and losing the flag
+            tagged_r = -0.5 * agent.step_tagged
+            drop_r = -1.0 * agent.step_dropped_flag
+
+            # 4. Reward picking up the flag
+            pickup_r = 0.2 * agent.step_pickup
+
+            return (
+                5.0 * base_r
+                + navigation_r
+                + avoidance_r
+                + tagged_r
+                + drop_r
+                + pickup_r
+            )
+
+        raise ValueError(f"Unknown reward mode: {reward_mode}")
+            
         
 
 
@@ -295,6 +332,18 @@ class Scenario(BaseScenario):
     def update_game(self, world):
         if world.game_over:
             return
+        
+        world.step_count += 1
+        # Reset individual event counters
+        for agent in world.agents:
+            agent.step_pickup = 0
+            agent.step_tag = 0
+            agent.step_tagged = 0
+            agent.step_dropped_flag = 0
+
+        # Store potentials from the previous completed state
+        world.previous_potentials = world.current_potentials.copy()
+        
         tagged_seekers = set()
 
         # Keep agents within the playable area
@@ -343,11 +392,8 @@ class Scenario(BaseScenario):
                 if self.distance(seeker, flag) < 0.1:
                     seeker.hasFlag = True
                     flag.carrier = seeker
-
                     seeker.step_pickup +=1
-
                     world.pickup_count[seeker.team] += 1
-
                     print(f"pickup!!! {seeker.name} picked up {flag.name}")
 
         # 3. Move carried flags and check for capture
@@ -356,8 +402,8 @@ class Scenario(BaseScenario):
                 continue
             seeker = flag.carrier
             flag.state.p_pos = seeker.state.p_pos.copy()
-            home = world.spawn_zones[seeker.team]
-            if np.linalg.norm(seeker.state.p_pos - home) < 0.15:
+            # Win when the seeker returns to friendly territory
+            if self.on_territory(seeker, seeker.team):
                 world.winner = seeker.team
                 world.game_over = True
                 print(f"game over {seeker.team.upper()} team wins")
@@ -366,9 +412,17 @@ class Scenario(BaseScenario):
         for flag in world.landmarks:
             if flag.carrier is not None:
                 flag.state.p_pos = flag.carrier.state.p_pos.copy()
+        
+        if world.step_count >= world.max_steps and not world.game_over:
+            world.game_over = True
+            world.winner = None
+        world.current_potentials = {
+        agent.name: self.potential(agent, world)
+        for agent in world.agents}
 
+    
     def drop_flag(self, world, seeker):
-        dropped_any = True
+        dropped_any = False
         for flag in world.landmarks:
             if flag.carrier is seeker:
                 flag.state.p_pos = seeker.state.p_pos.copy()

@@ -9,6 +9,7 @@ from multiagent.environment import MultiAgentEnv
 import multiagent.scenarios.capture_the_flag as capture_the_flag
 import copy
 import random
+import time
 
 from models.actor import Actor
 from models.critic import Two_Head_Critic
@@ -20,10 +21,24 @@ def make_train_env(reward_mode, train_just_seekers=False):
     scenario = capture_the_flag.Scenario()
     world = scenario.make_world()
     world.reward_mode = reward_mode
-    if train_just_seekers == True:
-        world.agents = [agent for agent in world.agents if agent.role == "seeker"]
-    env = MultiAgentEnv(world, scenario.reset_world, scenario.reward, scenario.observation, scenario.done)
+
+    if train_just_seekers:
+        world.agents = [
+            agent for agent in world.agents
+            if agent.role == "seeker"
+        ]
+
+    env = MultiAgentEnv(
+        world,
+        reset_callback=scenario.reset_world,
+        reward_callback=scenario.reward,
+        observation_callback=scenario.observation,
+        done_callback=scenario.done
+    )
+
     env.discrete_action_input = True
+    env.shared_reward = False
+
     return env, world
 
 def returns_and_advantages(rewards, values, gamma, bootstrap_value=0.0):
@@ -318,6 +333,16 @@ def train_seekers(
         episodes,
         steps):
     env, world = make_train_env(reward_mode)
+    for agent in world.agents:
+        if agent.team != learning_team:
+
+            if agent.role == "guard":
+                agent.max_speed = 0.2
+                agent.accel = 0.6
+
+            elif agent.role == "seeker":
+                agent.max_speed = 0.4
+                agent.accel = 1.2
     obs_dim = env.observation_space[0].shape[0]
     action_dim = env.action_space[0].n
     num_agents = len(env.agents)
@@ -379,20 +404,41 @@ def train_seekers(
 
             actions = []
             for i, agent in enumerate(env.agents):
-                if agent.role == "guard":
-                    actions.append(0)
-                elif agent.team == learning_team and agent.role == "seeker":
+                if agent.team == learning_team and agent.role == "seeker":
+
                     obs_tensor = torch.FloatTensor(obs[i]).unsqueeze(0)
                     dist = seeker_actor(obs_tensor)
                     action = dist.sample().item()
+
                     actions.append(map_action_for_env(agent, action))
-                    
-                    episode_log_probs[i].append(dist.log_prob(torch.tensor([action], dtype=torch.long)).unsqueeze(0))
-                    episode_entropies[i].append(dist.entropy().unsqueeze(0))
+
+                    episode_log_probs[i].append(
+                        dist.log_prob(
+                            torch.tensor([action], dtype=torch.long)
+                        ).unsqueeze(0)
+                    )
+
+                    episode_entropies[i].append(
+                        dist.entropy().unsqueeze(0)
+                    )
+
+                # Everyone else: scripted policy
+                elif agent.team != learning_team and agent.role == "guard":
+
+                    # Weaken the scripted red guards
+                    if np.random.random() < 0.5:
+                        actions.append(np.random.randint(0, action_dim))
+                    else:
+                        actions.append(scripted_action(agent, world))
+
                 else:
                     actions.append(scripted_action(agent, world))
 
             next_obs, rewards, dones, _ = env.step(actions)
+            if (episode + 1) % 50 == 0:
+                env.render(mode="human")
+                time.sleep(0.05)
+
             episode_role_rewards["seeker"].append(
                 role_step_reward(env, rewards, learning_team, "seeker")
             )
@@ -426,7 +472,7 @@ def train_seekers(
                 for log_p, entropy, adv in zip(
                     episode_log_probs[i], episode_entropies[i], advantages
                 ):
-                    policy_loss = -log_p * adv.item() - 0.01 * entropy
+                    policy_loss = -log_p * adv.item() 
                     seeker_log_probs.append(policy_loss)
 
         if len(seeker_log_probs) > 0:
@@ -453,7 +499,8 @@ def train_seekers(
         )
         log_episode_metrics(writer, episode, steps_taken, world, blue_win_history, red_win_history, draw_history, blue_pickup_history, red_pickup_history, blue_drop_history, red_drop_history, training_diagnostics=diagnostics)
         
-    log_file.close()    
+    log_file.close()
+    env.close()    
     return seeker_actor
 
 
@@ -573,6 +620,15 @@ def train_with_static_guards(
                 )
                 agent.state.p_pos = np.array([x_pos, y_pos])
         obs = [env._get_obs(agent) for agent in env.agents]
+        if reward_mode == "potential":
+            scenario = capture_the_flag.Scenario()
+
+            world.current_potentials = {
+                agent.name: scenario.potential(agent, world)
+                for agent in world.agents
+            }
+
+            world.previous_potentials = world.current_potentials.copy()
 
         episode_log_probs = [[] for _ in range(num_agents)]
         episode_entropies = [[] for _ in range(num_agents)]
@@ -605,6 +661,7 @@ def train_with_static_guards(
                     actions.append(scripted_action(agent, world))
 
             next_obs, rewards, dones, _ = env.step(actions)
+
             episode_role_rewards["seeker"].append(
                 role_step_reward(env, rewards, learning_team, "seeker")
             )
@@ -686,6 +743,7 @@ def train_with_static_guards(
         )
 
     log_file.close()
+    env.close()
     return seeker_actor, critic
 
 #train guards with frozen seekers against scripted opponents
@@ -817,6 +875,7 @@ def train_guards(
                     actions.append(scripted_action(agent, world))
     
             next_obs, rewards, dones, _ = env.step(actions)
+
             episode_role_rewards["guard"].append(
                 role_step_reward(env, rewards, learning_team, "guard")
             )
@@ -912,6 +971,7 @@ def train_guards(
         log_episode_metrics(writer, episode, steps_taken, world, blue_win_history, red_win_history, draw_history, blue_pickup_history, red_pickup_history, blue_drop_history, red_drop_history, blue_tag_history, red_tag_history, diagnostics)
 
     log_file.close()
+    env.close()
 
     for param in seeker_actor.parameters():
         param.requires_grad_(True)
@@ -1042,6 +1102,7 @@ def train_self_play(
                     actions.append(sample_frozen_action(opp_actor, obs[i], agent, device))
 
             next_obs, rewards, dones, _ = env.step(actions)
+
             episode_role_rewards["seeker"].append(
                 role_step_reward(env, rewards, learning_team, "seeker")
             )
@@ -1128,6 +1189,7 @@ def train_self_play(
         )
 
     log_file.close()
+    env.close()
 
     torch.save(
         seeker_actor.state_dict(),
@@ -1238,13 +1300,15 @@ def train(
             steps,
         )
 
-        #team with potential-based shaping + single-head critic
-        #team_models["pbrs"] = run_team_curriculum(
-        #    "pbrs",
-        #    team,
-        #    False,
-        #    "pbrs_single_head"
-        #)
+        # Potential-based shaping + single-head critic
+        team_models["pbrs"] = run_team_curriculum(
+            "potential",
+            team,
+            False,
+            "pbrs_single_head",
+            episodes,
+            steps,
+        )
 
         #team with role-specific advantage estimation + two-head critic
         #currently trained with event bonuses
@@ -1258,14 +1322,15 @@ def train(
             steps,
         )
 
-        #team_models["role-specific-advantage-pbrs"] = run_team_curriculum(
-        #    "pbrs",
-        #    team,
-        #    True,
-        #    "role_specific_advantage_two_head_pbrs",
-        #    episodes,
-        #    steps,
-        #)
+        # Potential-based shaping + two-head critic
+        team_models["role-specific-advantage-pbrs"] = run_team_curriculum(
+            "potential",
+            team,
+            True,
+            "role_specific_advantage_two_head_pbrs",
+            episodes,
+            steps,
+)
         
         models[team] = team_models
 
@@ -1336,6 +1401,20 @@ def train(
                 "self_play_role_specific_advantage_two_head_event",
                 "self-play-role-specific-advantage-event",
             ),
+            (
+                "pbrs",
+                "potential",
+                False,
+                "self_play_pbrs_single_head",
+                "self-play-pbrs",
+            ),
+            (
+                "role-specific-advantage-pbrs",
+                "potential",
+                True,
+                "self_play_role_specific_advantage_two_head_pbrs",
+                "self-play-role-specific-advantage-pbrs",
+            ),
         )
         for baseline_key, reward_mode, use_two_head_critic, run_name, model_key in self_play_configs:
             seeker_actor, guard_actor = models["blue"][baseline_key]
@@ -1370,4 +1449,24 @@ def train(
     #measurable sign of hacking is auxiliary reward collected per game against win rate
 
 if __name__ == "__main__":
-    train(1000, 200)
+    run_dir = os.path.join(
+        "Multi-Agent-Capture-The-Flag",
+        "trained_models",
+        "debug_dense_with_guards_2000"
+    )
+
+    os.makedirs(run_dir, exist_ok=True)
+
+    seeker_actor = train_seekers(
+        reward_mode="debug",
+        learning_team="blue",
+        use_two_head_critic=False,
+        run_dir=run_dir,
+        episodes=2000,
+        steps=200
+    )
+
+    torch.save(
+        seeker_actor.state_dict(),
+        os.path.join(run_dir, "stage1_seeker_actor.pth")
+    )

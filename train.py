@@ -112,7 +112,7 @@ def train_seekers(reward_mode):
     red_pickup_history = deque(maxlen=50)
     steps_to_capture_history = deque(maxlen=50)
 
-    log_file = open("Multi-Agent-Capture-The-Flag/metrics_stage1.csv", "w", newline="")
+    log_file = open(f"Multi-Agent-Capture-The-Flag/metrics_stage1_{reward_mode}.csv", "w", newline="")
     writer = csv.writer(log_file)
     writer.writerow(
         ["episode", 
@@ -273,7 +273,7 @@ def train_with_static_guards(reward_mode, trained_seeker_actor=None):
     red_tag_history = deque(maxlen=50)
     steps_to_capture_history = deque(maxlen=50)
     
-    log_file = open("Multi-Agent-Capture-The-Flag/metrics_stage2.csv", "w", newline="")
+    log_file = open(f"Multi-Agent-Capture-The-Flag/metrics_stage2_{reward_mode}.csv", "w", newline="")
     writer = csv.writer(log_file)
     writer.writerow(
         ["episode", 
@@ -297,7 +297,17 @@ def train_with_static_guards(reward_mode, trained_seeker_actor=None):
                 x_pos = -0.25 if agent.team == "blue" else 0.25
                 x_pos += np.random.uniform(-0.2, 0.2)
                 agent.state.p_pos = np.array([x_pos, 0.0])
-        obs = [env._get_obs(agent) for agent in env.agents]     
+        obs = [env._get_obs(agent) for agent in env.agents]
+
+        scenario = capture_the_flag.Scenario()
+
+        world.current_potentials = {
+            agent.name: scenario.potential(agent, world)
+            for agent in world.agents
+        }
+
+        world.previous_potentials = world.current_potentials.copy()
+
 
         episode_rewards = [[] for _ in range(num_agents)]
         episode_log_probs = [[] for _ in range(num_agents)]
@@ -446,7 +456,7 @@ def train_guards_with_trained_seekers(reward_mode, trained_seeker_actor):
     red_tag_history = deque(maxlen=50)
     steps_to_capture_history = deque(maxlen=50)
         
-    log_file = open("Multi-Agent-Capture-The-Flag/metrics_stage3.csv", "w", newline="")
+    log_file = open(f"Multi-Agent-Capture-The-Flag/metrics_stage3_{reward_mode}.csv", "w", newline="")
     writer = csv.writer(log_file)
     writer.writerow(
         ["episode", 
@@ -621,7 +631,7 @@ def train_with_scripted_team(reward_mode, seeker_actor, guard_actor):
     red_tag_history = deque(maxlen=50)
     steps_to_capture_history = deque(maxlen=50)
     
-    log_file = open("Multi-Agent-Capture-The-Flag/metrics_stage4.csv", "w", newline="")
+    log_file = open(f"Multi-Agent-Capture-The-Flag/metrics_stage4_{reward_mode}.csv", "w", newline="")
     writer = csv.writer(log_file)
     writer.writerow(
         ["episode", 
@@ -650,7 +660,7 @@ def train_with_scripted_team(reward_mode, seeker_actor, guard_actor):
         for step in range(200):
             steps_taken = step+1
             global_state = torch.FloatTensor(np.concatenate(obs)).unsqueeze(0)
-            val_seeker, val_guard = Two_Head_Critic(global_state)
+            val_seeker, val_guard = critic(global_state)
 
             actions = []
             for i, agent in enumerate(env.agents):
@@ -788,21 +798,39 @@ def train_with_scripted_team(reward_mode, seeker_actor, guard_actor):
 #train with self-play (both seekers and guards are learning agents)
 
 def main():
-    
-    os.makedirs("Multi-Agent-Capture-The-Flag/trained_models", exist_ok=True)
-    
-    seeker_actor = train_seekers("event")
-    torch.save(seeker_actor.state_dict(), "Multi-Agent-Capture-The-Flag/trained_models/cond3/stage1_seeker_actor.pth")
 
-    seeker_actor = train_with_static_guards("event", trained_seeker_actor=seeker_actor)
-    torch.save(seeker_actor.state_dict(), "Multi-Agent-Capture-The-Flag/trained_models/cond3/stage2_seeker_actor.pth")
+    reward_mode = "potential"
 
-    guard_actor = train_guards_with_trained_seekers("event", trained_seeker_actor=seeker_actor)
-    torch.save(guard_actor.state_dict(), "Multi-Agent-Capture-The-Flag/trained_models/cond3/stage3_guard_actor.pth")
+    save_dir = "Multi-Agent-Capture-The-Flag/trained_models/potential"
+    os.makedirs(save_dir, exist_ok=True)
 
-    seeker_actor, guard_actor = train_with_scripted_team("event", seeker_actor, guard_actor)
-    torch.save(seeker_actor.state_dict(), "Multi-Agent-Capture-The-Flag/trained_models/cond3/stage4_seeker_actor.pth")
-    torch.save(guard_actor.state_dict(), "Multi-Agent-Capture-The-Flag/trained_models/cond3/stage4_guard_actor.pth")
+    # Stage 1
+    seeker_actor = train_seekers(reward_mode)
+    torch.save(seeker_actor.state_dict(),
+               f"{save_dir}/stage1_seeker_actor.pth")
+
+    # Stage 2
+    seeker_actor = train_with_static_guards(
+        reward_mode, trained_seeker_actor=seeker_actor
+    )
+    torch.save(seeker_actor.state_dict(),
+               f"{save_dir}/stage2_seeker_actor.pth")
+
+    # Stage 3
+    guard_actor = train_guards_with_trained_seekers(
+        reward_mode, trained_seeker_actor=seeker_actor
+    )
+    torch.save(guard_actor.state_dict(),
+               f"{save_dir}/stage3_guard_actor.pth")
+
+    # Stage 4
+    seeker_actor, guard_actor = train_with_scripted_team(
+        reward_mode, seeker_actor, guard_actor
+    )
+    torch.save(seeker_actor.state_dict(),
+               f"{save_dir}/stage4_seeker_actor.pth")
+    torch.save(guard_actor.state_dict(),
+               f"{save_dir}/stage4_guard_actor.pth")
 
 if __name__ == "__main__":
     main()

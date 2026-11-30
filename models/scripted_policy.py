@@ -13,12 +13,12 @@ def move_toward(agent, target):
     delta = target - agent.state.p_pos
 
     if np.linalg.norm(delta) < 0.05:
-        return 0  # Stay
+        return 0
 
     if abs(delta[0]) > abs(delta[1]):
-        return 1 if delta[0] > 0 else 2
+        return 2 if delta[0] > 0 else 1
     else:
-        return 3 if delta[1] > 0 else 4
+        return 4 if delta[1] > 0 else 3
 
 
 
@@ -37,17 +37,23 @@ def seeker_policy(agent, world):
     return move_toward(agent, target)
 
 def guard_policy(agent, world):
+
+    detection_radius = 0.25
+
     enemies = [
         other for other in world.agents
         if other.team != agent.team
         and other.role == "seeker"
     ]
 
-    # Only chase enemies on our territory
+    # Only detect nearby enemies on own territory
     intruders = [
         enemy for enemy in enemies
         if (enemy.state.p_pos[0] < 0 if agent.team == "blue"
             else enemy.state.p_pos[0] >= 0)
+        and np.linalg.norm(
+            enemy.state.p_pos - agent.state.p_pos
+        ) < detection_radius
     ]
 
     if intruders:
@@ -57,12 +63,22 @@ def guard_policy(agent, world):
                 enemy.state.p_pos - agent.state.p_pos
             )
         )
+
         return move_toward(agent, closest.state.p_pos)
 
-    # Otherwise defend own flag
-    own_flag = next(
-        flag for flag in world.landmarks
-        if flag.team == agent.team
-    )
+    # Identify guards on own team
+    guards = [
+        other for other in world.agents
+        if other.team == agent.team
+        and other.role == "guard"
+    ]
 
-    return move_toward(agent, own_flag.state.p_pos)
+    guard_index = guards.index(agent)
+
+    # Separate defensive positions
+    x = -0.4 if agent.team == "blue" else 0.4
+    y = 0.35 if guard_index == 0 else -0.35
+
+    target = np.array([x, y])
+
+    return move_toward(agent, target)
