@@ -1452,7 +1452,7 @@ if __name__ == "__main__":
     run_dir = os.path.join(
         "Multi-Agent-Capture-The-Flag",
         "trained_models",
-        "debug_dense_with_guards_2000"
+        "debug_dense_with_guards_2000_two_head"
     )
 
     os.makedirs(run_dir, exist_ok=True)
@@ -1460,7 +1460,7 @@ if __name__ == "__main__":
     seeker_actor = train_seekers(
         reward_mode="debug",
         learning_team="blue",
-        use_two_head_critic=False,
+        use_two_head_critic=True,
         run_dir=run_dir,
         episodes=2000,
         steps=200
