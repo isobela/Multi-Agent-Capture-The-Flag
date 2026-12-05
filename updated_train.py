@@ -15,7 +15,7 @@ from models.actor import Actor
 from models.critic import Two_Head_Critic
 from models.critic import Single_Head_Critic
 
-from models.scripted_policy import scripted_action
+from models.first_scripted_policy import scripted_action
 
 def make_train_env(reward_mode, train_just_seekers=False):
     scenario = capture_the_flag.Scenario()
@@ -79,22 +79,25 @@ def role_step_reward(env, rewards, learning_team, role):
         for i, agent in enumerate(env.agents)
         if agent.team == learning_team and agent.role == role
     ]
+
     if not role_agents:
         return 0.0
 
     world = env.world
+
     if not getattr(world, "game_over", False):
         team_reward = 0.0
     elif world.winner == learning_team:
-        team_reward = 1.0
+        team_reward = 5.0
     elif world.winner is not None:
-        team_reward = -1.0
+        team_reward = -5.0
     else:
         team_reward = 0.0
 
     auxiliary_reward = sum(
         float(rewards[i]) - team_reward for i, _ in role_agents
     )
+
     return team_reward + auxiliary_reward
 
 def expand_actor_input(actor, input_dim, feature_mapping):
@@ -763,6 +766,15 @@ def train_guards(
         raise ValueError("Seeker fine-tuning in stage 3 requires a two-head critic.")
 
     env, world = make_train_env(reward_mode)
+    for agent in world.agents:
+        if agent.team != learning_team:
+            if agent.role == "guard":
+                agent.max_speed = 0.2
+                agent.accel = 0.6
+
+            elif agent.role == "seeker":
+                agent.max_speed = 0.4
+                agent.accel = 1.2
     obs_dim = env.observation_space[0].shape[0]
     action_dim = env.action_space[0].n
     num_agents = len(env.agents)
@@ -1450,17 +1462,16 @@ def train(
 
 if __name__ == "__main__":
     run_dir = os.path.join(
-        "Multi-Agent-Capture-The-Flag",
-        "trained_models",
-        "debug_dense_with_guards_2000_two_head"
+        "Results_Previous_Scripted",
+        "combined_new_one_head"
     )
 
     os.makedirs(run_dir, exist_ok=True)
 
     seeker_actor = train_seekers(
-        reward_mode="debug",
+        reward_mode="combined",
         learning_team="blue",
-        use_two_head_critic=True,
+        use_two_head_critic=False,
         run_dir=run_dir,
         episodes=2000,
         steps=200
@@ -1469,4 +1480,19 @@ if __name__ == "__main__":
     torch.save(
         seeker_actor.state_dict(),
         os.path.join(run_dir, "stage1_seeker_actor.pth")
+    )
+
+    guard_actor = train_guards(
+        reward_mode="old_combined",
+        seeker_actor=seeker_actor,
+        learning_team="blue",
+        use_two_head_critic=False,
+        run_dir=run_dir,
+        episodes=2000,
+        steps=200
+    )
+
+    torch.save(
+        guard_actor.state_dict(),
+        os.path.join(run_dir, "stage2_guard_actor.pth")
     )

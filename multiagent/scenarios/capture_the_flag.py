@@ -132,6 +132,22 @@ class Scenario(BaseScenario):
             + np.linalg.norm(flag_pos - home)
         )
     
+    def old_seeker_potential(self, agent, world):
+        if agent.hasFlag:
+            target = world.spawn_zones[agent.team]
+
+        else:
+            enemy_flag = next(
+                flag for flag in world.landmarks
+                if flag.team != agent.team
+            )
+
+            target = enemy_flag.state.p_pos
+
+        distance = np.linalg.norm(agent.state.p_pos - target)
+
+        return -distance
+    
     def guard_potential(self, agent, world):
         own_flag = next(
             flag for flag in world.landmarks
@@ -167,14 +183,14 @@ class Scenario(BaseScenario):
 
     def reward(self, agent, world):
 
-        # Shared team reward
+        # shared team reward
         base_r = 0.0
 
         if world.game_over:
             if world.winner == agent.team:
-                base_r = 1.0
+                base_r = 5.0
             elif world.winner is not None:
-                base_r = -1.0
+                base_r = -5.0
 
         reward_mode = getattr(world, "reward_mode", "sparse")
 
@@ -187,38 +203,33 @@ class Scenario(BaseScenario):
 
             event_r = 0.0
 
+            # event rewards
             event_r += 0.1 * agent.step_pickup
             event_r += 0.1 * agent.step_tag
             event_r -= 0.05 * agent.step_tagged
             event_r -= 0.05 * agent.step_dropped_flag
 
-            return base_r + event_r
-
-        # C: Individual potential-based shaping
-        elif reward_mode == "potential":
-
-            gamma = 0.99
-            shaping_weight = 0.1
-
-            old_phi = world.previous_potentials[agent.name]
-            new_phi = world.current_potentials[agent.name]
-
-            shaping_r = shaping_weight * (gamma * new_phi - old_phi)
-
-            return base_r + shaping_r
+            return base_r + event_r 
         
-        elif reward_mode == "debug":
+        # old heuristic
+        elif reward_mode == "old_heuristic":
+            if agent.role == "seeker":
+                return base_r + 0.1 * self.old_seeker_potential(agent, world)
+            return base_r
+
+        # C. Heuristic rewards for seekers
+        elif reward_mode == "heuristic":
             if agent.role != "seeker":
                 return base_r
-
+            
+            # only using heuristics for seekers.
             home = world.spawn_zones[agent.team]
-
             enemy_flag = next(
                 flag for flag in world.landmarks
                 if flag.team != agent.team
             )
 
-            # 1. Reward based on current objective
+            # reward seeker based on current objective
             if agent.hasFlag:
                 distance = np.linalg.norm(agent.state.p_pos - home)
                 navigation_r = 0.3 * (1.0 - distance)
@@ -226,9 +237,8 @@ class Scenario(BaseScenario):
                 distance = self.distance(agent, enemy_flag)
                 navigation_r = -0.1 * distance
 
-            # 2. Discourage getting close to enemy guards
+            # discourage getting close to enemy guards
             avoidance_r = 0.0
-
             for guard in world.agents:
                 if guard.role == "guard" and guard.team != agent.team:
                     if self.on_territory(agent, guard.team):
@@ -237,21 +247,55 @@ class Scenario(BaseScenario):
                         if guard_dist < 0.25:
                             avoidance_r -= 0.2 * (1.0 - guard_dist / 0.25)
 
-            # 3. Penalize getting tagged and losing the flag
-            tagged_r = -0.5 * agent.step_tagged
-            drop_r = -1.0 * agent.step_dropped_flag
+            return (base_r + navigation_r + avoidance_r)
+        
+        elif reward_mode == "old_combined":
 
-            # 4. Reward picking up the flag
-            pickup_r = 0.2 * agent.step_pickup
+            # Individual event-based rewards
+            event_r = 0.0
 
-            return (
-                5.0 * base_r
-                + navigation_r
-                + avoidance_r
-                + tagged_r
-                + drop_r
-                + pickup_r
-            )
+            event_r += 0.1 * agent.step_pickup
+            event_r += 0.1 * agent.step_tag
+            event_r -= 0.05 * agent.step_tagged
+            event_r -= 0.05 * agent.step_dropped_flag
+
+            # Individual distance-based heuristic
+            heuristic_r = 0.0
+
+            if agent.role == "seeker":
+                heuristic_r = 0.1 * self.old_seeker_potential(agent, world)
+
+            return base_r + event_r + heuristic_r
+
+                
+        # D. Combined reward: event + extended heuristic
+        elif reward_mode == "combined":
+
+            # Individual event rewards (unchanged)
+            event_r = 0.0
+            event_r += 0.1 * agent.step_pickup
+            event_r += 0.1 * agent.step_tag
+            event_r -= 0.05 * agent.step_tagged
+            event_r -= 0.05 * agent.step_dropped_flag
+
+            heuristic_r = 0.0
+            avoidance_r = 0.0
+
+            if agent.role == "seeker":
+
+                # Original navigation heuristic (unchanged)
+                heuristic_r = 0.1 * self.old_seeker_potential(agent, world)
+
+                # NEW: Guard avoidance penalty
+                for guard in world.agents:
+                    if guard.role == "guard" and guard.team != agent.team:
+                        if self.on_territory(agent, guard.team):
+                            guard_dist = self.distance(agent, guard)
+
+                            if guard_dist < 0.25:
+                                avoidance_r -= 0.2 * (1.0 - guard_dist / 0.25)
+
+            return base_r + event_r + heuristic_r + avoidance_r
 
         raise ValueError(f"Unknown reward mode: {reward_mode}")
             

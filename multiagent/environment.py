@@ -224,18 +224,30 @@ class MultiAgentEnv(gym.Env):
 
         # create rendering geometry
         if self.render_geoms is None:
-            # import rendering only if we need it (and don't import for headless machines)
-            #from gym.envs.classic_control import rendering
             from multiagent import rendering
             self.render_geoms = []
             self.render_geoms_xform = []
+
             for entity in self.world.entities:
-                geom = rendering.make_circle(entity.size)
+
+                # Guards are squares, everything else is a circle
+                if getattr(entity, "role", None) == "guard":
+                    size = entity.size
+                    geom = rendering.FilledPolygon([
+                        (-size, -size),
+                        (size, -size),
+                        (size, size),
+                        (-size, size)
+                    ])
+                else:
+                    geom = rendering.make_circle(entity.size)
+
                 xform = rendering.Transform()
                 if 'agent' in entity.name:
                     geom.set_color(*entity.color, alpha=0.5)
                 else:
                     geom.set_color(*entity.color)
+
                 geom.add_attr(xform)
                 self.render_geoms.append(geom)
                 self.render_geoms_xform.append(xform)
