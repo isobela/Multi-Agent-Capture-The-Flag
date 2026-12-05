@@ -1462,14 +1462,14 @@ def train(
 
 if __name__ == "__main__":
     run_dir = os.path.join(
-        "Results_Previous_Scripted",
-        "combined_new_one_head"
+        "Results",
+        "sparse_one_head"
     )
 
     os.makedirs(run_dir, exist_ok=True)
 
     seeker_actor = train_seekers(
-        reward_mode="combined",
+        reward_mode="sparse",
         learning_team="blue",
         use_two_head_critic=False,
         run_dir=run_dir,
@@ -1483,7 +1483,7 @@ if __name__ == "__main__":
     )
 
     guard_actor = train_guards(
-        reward_mode="old_combined",
+        reward_mode="sparse",
         seeker_actor=seeker_actor,
         learning_team="blue",
         use_two_head_critic=False,
