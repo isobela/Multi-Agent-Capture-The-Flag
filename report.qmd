@@ -1,0 +1,31 @@
+# Title
+
+## Abstract
+ test test
+
+ $$
+\beta 
+ $$
+
+ ```python
+event_r = 0.0
+
+event_r += 0.1 * agent.step_pickup
+event_r += 0.1 * agent.step_tag
+event_r -= 0.05 * agent.step_tagged
+event_r -= 0.05 * agent.step_dropped_flag
+
+return base_r + event_r
+```
+
+## Introduction
+
+
+## Background
+
+
+## Model
+
+## Experiments
+
+## Concluson
