@@ -7,27 +7,41 @@ import torch.optim as optim
 import torch.nn as nn
 from multiagent.environment import MultiAgentEnv
 import multiagent.scenarios.capture_the_flag as capture_the_flag
-import copy
-import random
 import time
 
 from models.actor import Actor
-from models.critic import Two_Head_Critic
 from models.critic import Single_Head_Critic
 
 from models.first_scripted_policy import scripted_action
 
-def make_train_env(reward_mode, train_just_seekers=False):
-    scenario = capture_the_flag.Scenario()
-    world = scenario.make_world()
-    world.reward_mode = reward_mode
+SCRIPTED_SEEKER_MAX_SPEED = 0.4
+SCRIPTED_GUARD_MAX_SPEED = 0.2
 
-    if train_just_seekers:
-        world.agents = [
-            agent for agent in world.agents
-            if agent.role == "seeker"
-        ]
+SCRIPTED_SEEKER_ACCEL = 1.2
+SCRIPTED_GUARD_ACCEL = 0.6
 
+TRAINING_DIAGNOSTIC_COLUMNS = [
+    "seeker_episode_return",
+    "guard_episode_return",
+    "seeker_mean_entropy",
+    "guard_mean_entropy",
+    "critic_loss",
+    "guard_curriculum_progress",
+]
+
+#makes training environment
+def make_train_env(reward_mode):
+
+    """
+    Makes training environment.
+    Returns: env (initialized training environment), world (world object from scenario)
+
+    """
+    scenario = capture_the_flag.Scenario() #capture the flag scenario
+    world = scenario.make_world() #make the capture the flag world
+    world.reward_mode = reward_mode #initialize the world's reward mode
+
+    #initialize the multi-agent environment with the world and callbacks from the scenario
     env = MultiAgentEnv(
         world,
         reset_callback=scenario.reset_world,
@@ -37,27 +51,47 @@ def make_train_env(reward_mode, train_just_seekers=False):
     )
 
     env.discrete_action_input = True
-    env.shared_reward = False
+    env.shared_reward = False #every agent will not have the same reward, they will have their own individual rewards
 
     return env, world
 
 def returns_and_advantages(rewards, values, gamma, bootstrap_value=0.0):
+
+    """
+    Calculate the returns and advantages for a given set of rewards and values.
+    Returns: returns (list of returns), advantages (list of advantages)
+    """
+
     returns = []
-    G = float(bootstrap_value)
+    #bootstrap value is the value of the next state, used for bootstrapping the return calculation. 
+    # if the episode is not terminated, use the critic's value estimate for the next state as the bootstrap value. 
+    # if the episode is terminated, use 0 as the bootstrap value.
+    G = float(bootstrap_value) 
+
+    #calculate the returns in reverse order, starting from the last reward and moving backwards.
+    #this is done because the return at each time step depends on the return at the next time step.
     for r in reversed(rewards):
         G = r + gamma * G
         returns.insert(0, G)
 
+    #convert the returns and values to tensors, and calculate the advantages as the difference between the returns and the values.
     values = torch.cat(values).reshape(-1)
     returns = torch.as_tensor(
         returns, dtype=values.dtype, device=values.device
     )
     advantages = returns - values.detach()
+    
     return returns, advantages
 
 def episode_bootstrap_values(
-    critic, obs, use_two_head_critic, episode_terminated, steps_taken, max_steps
+    critic, obs, episode_terminated, steps_taken, max_steps
 ):
+
+    """
+    Calculate the bootstrap values for the critic at the end of an episode. If the episode is terminated or if the maximum number of steps has not been reached, return zero bootstrap values. Otherwise, use the critic to estimate the value of the next state and return those values.
+    Returns: bootstrap_values which is a dictionary seeker" and "guard" as keys and the estimated values for each role as the values
+    """
+
     bootstrap_values = {"seeker": 0.0, "guard": 0.0}
     if episode_terminated or steps_taken < max_steps:
         return bootstrap_values
@@ -67,13 +101,24 @@ def episode_bootstrap_values(
         np.concatenate(obs), dtype=torch.float32, device=device
     ).unsqueeze(0)
     with torch.no_grad():
-        values = critic_values(critic, global_state, use_two_head_critic)
+        values = critic_values(critic, global_state)
     return {
         role: float(value.reshape(-1)[0].item())
         for role, value in values.items()
     }
 
+
 def role_step_reward(env, rewards, learning_team, role):
+
+    """
+    Calculate the step reward for a specific role in the learning team. The step reward is the sum of the team reward and the auxiliary reward for the specified role. 
+    The team reward is +5 if the learning team wins, -5 if the learning team loses, and 0 if the game is not over or if there is a draw. 
+    The auxiliary reward is the sum of the individual rewards for all agents in the learning team with the specified role, minus the team reward.
+    
+    Returns: step_reward which is the step reward for the specified role in the learning team.
+    
+    """
+
     role_agents = [
         (i, agent)
         for i, agent in enumerate(env.agents)
@@ -100,68 +145,32 @@ def role_step_reward(env, rewards, learning_team, role):
 
     return team_reward + auxiliary_reward
 
-def expand_actor_input(actor, input_dim, feature_mapping):
-    old_input_dim = actor.fc1.in_features
-    if old_input_dim == input_dim:
-        return actor
-
-    expanded_fc1 = nn.Linear(input_dim, actor.fc1.out_features).to(
-        device=actor.fc1.weight.device, dtype=actor.fc1.weight.dtype
-    )
-    with torch.no_grad():
-        expanded_fc1.weight.zero_()
-        for source_start, target_start, width in feature_mapping:
-            expanded_fc1.weight[:, target_start:target_start + width].copy_(
-                actor.fc1.weight[:, source_start:source_start + width]
-            )
-        expanded_fc1.bias.copy_(actor.fc1.bias)
-
-    actor.fc1 = expanded_fc1
-    return actor
 
 def map_action_for_env(agent, action):
+    """
+    Mirrors the action for the red team to match the blue team's action space. 
+    This is necessary because the red team has a different action space than the blue team, so the actions taken by the red team must be mirrored to stay consistent with those taken by the blue team.
+
+    Returns: action (int) which is the mirrored action for the red team, or the original action for the blue team.
+    """
     if agent.team == "red" and action in (1,2):
         return 2 if action == 1 else 1
     return action
 
-def stage_csv_path(run_dir, stage_num):
-    return os.path.join(run_dir, f"metrics_stage{stage_num}.csv")
-
-def make_critic(global_state_dim, use_two_head_critic):
-    if use_two_head_critic:
-        return Two_Head_Critic(global_state_dim)
-    return Single_Head_Critic(global_state_dim)
-
-def critic_values(critic, global_state, use_two_head_critic):
-    if use_two_head_critic:
-        val_seeker, val_guard = critic(global_state)
-        return {"seeker": val_seeker, "guard": val_guard}
-
+def critic_values(critic, global_state):
+    """
+    Returns: critic values for seeker and guard as a dictionary
+    """
     value = critic(global_state)
     return {"seeker": value, "guard": value}
 
-def make_frozen_actor(actor):
-    frozen = copy.deepcopy(actor)
-    frozen.eval()
-    for param in frozen.parameters():
-        param.requires_grad_(False)
-    return frozen
 
-def make_frozen_team_policy(seeker_actor, guard_actor):
-    return {
-        "seeker": make_frozen_actor(seeker_actor),
-        "guard": make_frozen_actor(guard_actor)
-    }
-
-def sample_frozen_action(actor, obs, agent, device):
-    obs_tensor = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
-    with torch.no_grad():
-        dist = actor(obs_tensor)
-        action = int(dist.sample().item())
-    return map_action_for_env(agent, action)
+#csv helper functions for logging training metrics
+def stage_csv_path(run_dir, stage_num):
+    return os.path.join(run_dir, f"metrics_stage{stage_num}.csv")
 
 def log_episode_metrics(writer, episode, steps_taken, world, blue_win_history, red_win_history, draw_history, blue_pickup_history, red_pickup_history, blue_drop_history, red_drop_history, blue_tag_history=None, red_tag_history=None, training_diagnostics=None):
-    #record episode stats
+    
     winner = getattr(world, "winner", None)
     
     blue_win_history.append(1.0 if winner == "blue" else 0.0)
@@ -260,15 +269,6 @@ def log_episode_metrics(writer, episode, steps_taken, world, blue_win_history, r
             )
 
 
-TRAINING_DIAGNOSTIC_COLUMNS = [
-    "seeker_episode_return",
-    "guard_episode_return",
-    "seeker_mean_entropy",
-    "guard_mean_entropy",
-    "critic_loss",
-    "guard_curriculum_progress",
-]
-
 def episode_training_diagnostics(
     episode_role_rewards,
     episode_entropies,
@@ -277,6 +277,9 @@ def episode_training_diagnostics(
     critic_loss,
     guard_curriculum_progress=None,
 ):
+    """
+    Returns the critic loss, guard curriculum progress, and entropies for the episode in a diagnostics dictionary
+    """
     diagnostics = {
         "critic_loss": critic_loss,
         "guard_curriculum_progress": guard_curriculum_progress,
@@ -304,11 +307,16 @@ def update_critic(
         episode_role_values,
         gamma,
         bootstrap_values=None):
+
+    """
+    Updates critic network
+    Returns: critic losses
+    """
     critic_losses = []
     bootstrap_values = bootstrap_values or {}
     for role in ("seeker", "guard"):
-        rewards = episode_role_rewards[role]
-        values = episode_role_values[role]
+        rewards = episode_role_rewards[role] #episode rewards for each role
+        values = episode_role_values[role] #episode values for each reward
         if not rewards:
             continue
 
@@ -331,34 +339,45 @@ def update_critic(
 def train_seekers(
         reward_mode,
         learning_team,
-        use_two_head_critic,
         run_dir,
         episodes,
         steps):
+    """
+    Train the seekers of a team against scripted opponents. The seekers are trained using a policy gradient method, while the guards are controlled by a scripted policy. The function logs the training metrics to a CSV file and returns the trained seeker actor.
+    Returns: seeker_actor (a trained seeker actor)
+    """
+
+    #initialize the training environment and world
     env, world = make_train_env(reward_mode)
+
+    #initialize the scripted opponents' parameters
     for agent in world.agents:
         if agent.team != learning_team:
 
             if agent.role == "guard":
-                agent.max_speed = 0.2
-                agent.accel = 0.6
+                agent.max_speed = SCRIPTED_GUARD_MAX_SPEED 
+                agent.accel = SCRIPTED_GUARD_ACCEL
 
             elif agent.role == "seeker":
-                agent.max_speed = 0.4
-                agent.accel = 1.2
-    obs_dim = env.observation_space[0].shape[0]
-    action_dim = env.action_space[0].n
-    num_agents = len(env.agents)
-    global_state_dim = obs_dim*num_agents
+                agent.max_speed = SCRIPTED_SEEKER_MAX_SPEED
+                agent.accel = SCRIPTED_SEEKER_ACCEL
 
+    obs_dim = env.observation_space[0].shape[0] #dimension of the observation space for each agent
+    action_dim = env.action_space[0].n #number of discrete actions available to each agent
+    num_agents = len(env.agents) #total number of agents in the environment
+    global_state_dim = obs_dim*num_agents #dimension of the concatenated observations of all agents
+
+    #initialize actor and critic networks
     seeker_actor = Actor(obs_dim, action_dim)
-    critic = make_critic(global_state_dim, use_two_head_critic)
+    critic = Single_Head_Critic(global_state_dim)
 
+    #initialize optimizers for the actor and critic networks
     seeker_actor_optimizer = optim.Adam(seeker_actor.parameters(), lr=1e-3)
     critic_optimizer = optim.Adam(critic.parameters(), lr=1e-3)
 
     gamma = 0.99
 
+    #training metrics for csv
     blue_win_history = deque(maxlen=50)
     red_win_history = deque(maxlen=50)
     draw_history = deque(maxlen=50)
@@ -388,8 +407,9 @@ def train_seekers(
         "avg_red_drops"] + TRAINING_DIAGNOSTIC_COLUMNS
     )
 
+    #main training loop for the seekers
     for episode in range(episodes):
-        obs = env.reset()
+        obs = env.reset() #reset the environment and get the initial observations for all agents
 
         episode_log_probs = [[] for _ in range(num_agents)]
         episode_entropies = [[] for _ in range(num_agents)]
@@ -402,10 +422,15 @@ def train_seekers(
         for step in range(steps):
 
             global_state = torch.FloatTensor(np.concatenate(obs)).unsqueeze(0)
-            role_vals = critic_values(critic, global_state, use_two_head_critic)
+            role_vals = critic_values(critic, global_state)
             episode_role_values["seeker"].append(role_vals["seeker"])
 
             actions = []
+
+            #loop through each agent in the environment and determine their actions based on their team and role. 
+            #seekers on the learning team will use the actor network to sample actions. 
+            #seekers on the other team will use the scripted policy
+            #the other team's guards will use the scripted policy, with a 50% chance of taking a random action to weaken them further.
             for i, agent in enumerate(env.agents):
                 if agent.team == learning_team and agent.role == "seeker":
 
@@ -437,11 +462,15 @@ def train_seekers(
                 else:
                     actions.append(scripted_action(agent, world))
 
+            #take a step in the environment using the selected actions and receive the next observations, rewards, and done flags for all agents.
             next_obs, rewards, dones, _ = env.step(actions)
+
+            #render the episode every 50 episodes to visualize the training process
             if (episode + 1) % 50 == 0:
                 env.render(mode="human")
                 time.sleep(0.05)
 
+            #calculate the step reward for the seekers in the learning team and append it to the episode_role_rewards dictionary.
             episode_role_rewards["seeker"].append(
                 role_step_reward(env, rewards, learning_team, "seeker")
             )
@@ -449,18 +478,23 @@ def train_seekers(
             obs = next_obs
             steps_taken+=1
 
+            #check if the episode is terminated either by all agents being done or if the game is over. 
             if all(dones) or getattr(world, 'game_over', False):
                 episode_terminated = True
                 break
 
+        #after the episode is completed, calculate the bootstrap values for the critic at the end of the episode. 
+        #if the episode is terminated or if the maximum number of steps has not been reached, return zero bootstrap values. 
+        #otherwise, use the critic to estimate the value of the next state and return those values.
         bootstrap_values = episode_bootstrap_values(
             critic,
             obs,
-            use_two_head_critic,
             episode_terminated,
             steps_taken,
             steps,
         )
+
+        #calculate the returns and advantages for the seekers in the learning team using the rewards, values, gamma, and bootstrap values.
         seeker_log_probs = []
         if episode_role_rewards["seeker"]:
             _, advantages = returns_and_advantages(
@@ -477,7 +511,9 @@ def train_seekers(
                 ):
                     policy_loss = -log_p * adv.item() 
                     seeker_log_probs.append(policy_loss)
-
+        
+        #update the seeker actor network using the calculated policy loss. 
+        #if there are any seeker log probabilities, compute the total policy loss, perform backpropagation, and update the network parameters using the optimizer.
         if len(seeker_log_probs) > 0:
             seeker_actor_optimizer.zero_grad()
             seeker_policy_loss = torch.stack(seeker_log_probs).sum()
@@ -485,6 +521,8 @@ def train_seekers(
             torch.nn.utils.clip_grad_norm_(seeker_actor.parameters(), max_norm=0.5)
             seeker_actor_optimizer.step()
 
+        #update the critic network using the calculated returns and advantages.
+        #the critic is updated using the episode rewards, values, gamma, and bootstrap values.
         critic_loss = update_critic(
             critic,
             critic_optimizer,
@@ -493,6 +531,8 @@ def train_seekers(
             gamma,
             bootstrap_values,
         )
+
+        #get training diagnostics for the episode, including seeker and guard episode returns, mean entropies, critic loss, and guard curriculum progress.
         diagnostics = episode_training_diagnostics(
             episode_role_rewards,
             episode_entropies,
@@ -512,54 +552,47 @@ def train_guards(
     reward_mode,
     seeker_actor,
     learning_team,
-    use_two_head_critic,
     run_dir,
     episodes,
-    steps,
-    critic=None,
-    fine_tune_seeker=False,
-    initial_guard_actor=None,
-    seeker_learning_rate=1e-4):
-    if fine_tune_seeker and not use_two_head_critic:
-        raise ValueError("Seeker fine-tuning in stage 3 requires a two-head critic.")
+    steps,):
 
+    #initialize training environment and world
     env, world = make_train_env(reward_mode)
+
+    #initialize the scripted opponents' parameters
     for agent in world.agents:
         if agent.team != learning_team:
             if agent.role == "guard":
-                agent.max_speed = 0.2
-                agent.accel = 0.6
+                agent.max_speed = SCRIPTED_GUARD_MAX_SPEED
+                agent.accel = SCRIPTED_GUARD_ACCEL
 
             elif agent.role == "seeker":
-                agent.max_speed = 0.4
-                agent.accel = 1.2
-    obs_dim = env.observation_space[0].shape[0]
-    action_dim = env.action_space[0].n
-    num_agents = len(env.agents)
-    global_state_dim = obs_dim*num_agents
+                agent.max_speed = SCRIPTED_SEEKER_MAX_SPEED
+                agent.accel = SCRIPTED_SEEKER_ACCEL
+    
+    obs_dim = env.observation_space[0].shape[0] #dimension of the observation space for each agent
+    action_dim = env.action_space[0].n #number of discrete actions available to each agent
+    num_agents = len(env.agents) #total number of agents in the environment
+    global_state_dim = obs_dim*num_agents #dimension of the concatenated observations of all agents
 
-    seeker_actor.train(fine_tune_seeker)
+    #freezing seeker actor
+    seeker_actor.train()
     for param in seeker_actor.parameters():
-        param.requires_grad_(fine_tune_seeker)
+        param.requires_grad_(False)
 
-    guard_actor = (
-        copy.deepcopy(initial_guard_actor)
-        if initial_guard_actor is not None
-        else Actor(obs_dim, action_dim)
-    )
-    if critic is None:
-        critic = make_critic(global_state_dim, use_two_head_critic)
+    #initialize guard actor
+    guard_actor = Actor(obs_dim, action_dim)
 
-    guard_actor_optimizer = optim.Adam(guard_actor.parameters(), lr=1e-3)
-    seeker_actor_optimizer = (
-        optim.Adam(seeker_actor.parameters(), lr=seeker_learning_rate)
-        if fine_tune_seeker
-        else None
-    )
+    #initialize critic network
+    critic = Single_Head_Critic(global_state_dim)
+
+    #initialize actor and critic learning optimizers
+    guard_actor_optimizer = optim.Adam(guard_actor.parameters(), lr=1e-3)    
     critic_optimizer = optim.Adam(critic.parameters(), lr=1e-3)
 
     gamma = 0.99
 
+    #training metrics for csv
     blue_win_history = deque(maxlen=50)
     red_win_history = deque(maxlen=50)
     draw_history = deque(maxlen=50)
@@ -595,6 +628,7 @@ def train_guards(
             "avg_red_tags"] + TRAINING_DIAGNOSTIC_COLUMNS
     )
 
+    #Main training loop
     for episode in range(episodes):
         obs = env.reset()
     
@@ -609,12 +643,16 @@ def train_guards(
         for step in range(steps):
     
             global_state = torch.FloatTensor(np.concatenate(obs)).unsqueeze(0)
-            role_vals = critic_values(critic, global_state, use_two_head_critic)
+            role_vals = critic_values(critic, global_state)
             episode_role_values["guard"].append(role_vals["guard"])
-            if fine_tune_seeker:
-                episode_role_values["seeker"].append(role_vals["seeker"])
+
     
             actions = []
+
+            #loop through each agent in the environment and determine their actions based on their team and role. 
+            #guard on the learning team will use the guard actor network to sample actions. 
+            #seekers on the learning team will sample from seeker actor to sample actions.
+            #seekers and guard on the other team will use a scripted policy
             for i, agent in enumerate(env.agents):
                 if agent.team == learning_team and agent.role == "guard":
                     obs_tensor = torch.FloatTensor(obs[i]).unsqueeze(0)
@@ -625,50 +663,44 @@ def train_guards(
                     episode_log_probs[i].append(dist.log_prob(torch.tensor([action], dtype=torch.long)).unsqueeze(0))
                     episode_entropies[i].append(dist.entropy().unsqueeze(0))
                 elif agent.team == learning_team and agent.role == "seeker":
-                    if fine_tune_seeker:
+                    
+                    with torch.no_grad():
                         obs_tensor = torch.FloatTensor(obs[i]).unsqueeze(0)
                         dist = seeker_actor(obs_tensor)
                         action = dist.sample().item()
-                        episode_log_probs[i].append(
-                            dist.log_prob(
-                                torch.tensor([action], dtype=torch.long)
-                            ).unsqueeze(0)
-                        )
-                        episode_entropies[i].append(dist.entropy().unsqueeze(0))
-                    else:
-                        with torch.no_grad():
-                            obs_tensor = torch.FloatTensor(obs[i]).unsqueeze(0)
-                            dist = seeker_actor(obs_tensor)
-                            action = dist.sample().item()
                     actions.append(map_action_for_env(agent, action))
+                        
                 else:
                     actions.append(scripted_action(agent, world))
-    
+
+            #take a step in the environment using the selected actions and receive the next observations, rewards, and done flags for all agents.
             next_obs, rewards, dones, _ = env.step(actions)
 
+            #calculate the step reward for the seekers in the learning team and append it to the episode_role_rewards dictionary.
             episode_role_rewards["guard"].append(
                 role_step_reward(env, rewards, learning_team, "guard")
             )
-            if fine_tune_seeker:
-                episode_role_rewards["seeker"].append(
-                    role_step_reward(env, rewards, learning_team, "seeker")
-                )
     
             obs = next_obs
             steps_taken +=1
-    
+
+            #check if the episode is terminated either by all agents being done or if the game is over. 
             if all(dones) or getattr(world, 'game_over', False):
                 episode_terminated = True
                 break
-    
+
+        #after the episode is completed, calculate the bootstrap values for the critic at the end of the episode. 
+        #if the episode is terminated or if the maximum number of steps has not been reached, return zero bootstrap values. 
+        #otherwise, use the critic to estimate the value of the next state and return those values.    
         bootstrap_values = episode_bootstrap_values(
             critic,
             obs,
-            use_two_head_critic,
             episode_terminated,
             steps_taken,
             steps,
         )
+
+        #calculate the returns and advantages for the guards in the learning team using the rewards, values, gamma, and bootstrap values.
         guard_log_probs = []
         if episode_role_rewards["guard"]:
             _, advantages = returns_and_advantages(
@@ -686,7 +718,9 @@ def train_guards(
             for log_p, entropy, adv in zip(episode_log_probs[i], episode_entropies[i], advantages):
                 policy_loss = -log_p * adv.item() - 0.01*entropy
                 guard_log_probs.append(policy_loss)
-    
+
+        #update the guard actor network using the calculated policy loss. 
+        #if there are any guard log probabilities, compute the total policy loss, perform backpropagation, and update the network parameters using the optimizer.
         if len(guard_log_probs) > 0:
             guard_actor_optimizer.zero_grad()
             guard_policy_loss = torch.stack(guard_log_probs).sum()
@@ -694,35 +728,8 @@ def train_guards(
             torch.nn.utils.clip_grad_norm_(guard_actor.parameters(), max_norm=0.5)
             guard_actor_optimizer.step()
 
-        if fine_tune_seeker and episode_role_rewards["seeker"]:
-            _, seeker_advantages = returns_and_advantages(
-                episode_role_rewards["seeker"],
-                episode_role_values["seeker"],
-                gamma,
-                bootstrap_values["seeker"],
-            )
-            seeker_log_probs = []
-            for i, agent in enumerate(env.agents):
-                if agent.team != learning_team or agent.role != "seeker":
-                    continue
-                for log_prob, entropy, advantage in zip(
-                    episode_log_probs[i],
-                    episode_entropies[i],
-                    seeker_advantages,
-                ):
-                    seeker_log_probs.append(
-                        -log_prob * advantage.item() - 0.01 * entropy
-                    )
-
-            if seeker_log_probs:
-                seeker_actor_optimizer.zero_grad()
-                seeker_policy_loss = torch.stack(seeker_log_probs).sum()
-                seeker_policy_loss.backward()
-                torch.nn.utils.clip_grad_norm_(
-                    seeker_actor.parameters(), max_norm=0.5
-                )
-                seeker_actor_optimizer.step()
-    
+        #update the critic network using the calculated returns and advantages.
+        #the critic is updated using the episode rewards, values, gamma, and bootstrap values.    
         critic_loss = update_critic(
             critic,
             critic_optimizer,
@@ -731,6 +738,8 @@ def train_guards(
             gamma,
             bootstrap_values,
         )
+
+        #get training diagnostics for the episode, including seeker and guard episode returns, mean entropies, critic loss, and guard curriculum progress.
         diagnostics = episode_training_diagnostics(
             episode_role_rewards,
             episode_entropies,
@@ -761,7 +770,6 @@ if __name__ == "__main__":
     seeker_actor = train_seekers(
         reward_mode="sparse",
         learning_team="blue",
-        use_two_head_critic=False,
         run_dir=run_dir,
         episodes=2000,
         steps=200
@@ -776,7 +784,6 @@ if __name__ == "__main__":
         reward_mode="sparse",
         seeker_actor=seeker_actor,
         learning_team="blue",
-        use_two_head_critic=False,
         run_dir=run_dir,
         episodes=2000,
         steps=200
