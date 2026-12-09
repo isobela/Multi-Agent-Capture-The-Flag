@@ -1,31 +1,816 @@
-# Title
+---
+format: pdf
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+---
 
-## Abstract
- test test
+# Multi-Agent Capture-the-Flag Learning with Role-Specific Policies and Reward Structures
 
- $$
-\beta 
- $$
+# Abstract
+ 
+We investigate learning in a role-based multi-agent capture-the-flag environment using a sequential training curriculum and different reward structures. We employ an Advantage Actor-Critic (A2C) framework to train separate offensive and defensive policies against a scripted opponent team. Four reward configurations are considered: sparse team rewards, event-based rewards, heuristic reward shaping, and a combination of event-based and heuristic rewards. Training performance is examined using metrics including team win rates, flag pickups, tags, and episode lengths.
 
- ```python
-event_r = 0.0
+Our experimental results demonstrate that agents can learn role-specific behaviours and achieve the shared team objective within the implemented framework. Learning outcomes varied across reward configurations, with improvements in role-specific behaviours not always translating into improved overall team performance. While these observations provide insight into learning within role-based multi-agent environments, they must be interpreted within the context of the implemented training curriculum and experimental design. Further controlled experiments are needed to establish the independent effects of reward design. This project highlights the challenges associated with training agents with heterogeneous roles and the importance of experimental control when investigating multi-agent learning systems.
 
-event_r += 0.1 * agent.step_pickup
-event_r += 0.1 * agent.step_tag
-event_r -= 0.05 * agent.step_tagged
-event_r -= 0.05 * agent.step_dropped_flag
 
-return base_r + event_r
+# Introduction
+
+As multi-agent reinforcement learning (MARL) continues to develop, increasingly complex environments introduce new challenges for learning and coordination. In many multi-agent environments, agents are assigned different roles, responsibilities, and available actions while working towards a shared team objective. This introduces challenges in determining how agents should be trained, how individual behaviours should be incentivized, and how coordination can emerge between agents with different responsibilities.
+
+
+These challenges arise in several real-world applications, including multi-robot coordination, where autonomous robots perform different tasks towards a common objective, and military base defence, where agents with offensive and defensive responsibilities must coordinate to protect strategic assets and achieve team objectives.
+
+
+A common challenge across these scenarios is determining how individual agents contribute to the team's overall success, known as the multi-agent credit assignment problem. When agents receive a shared team reward, it can be difficult to distinguish the contributions of different roles, particularly when agents perform fundamentally different tasks. One potential approach to addressing this challenge is to introduce role-specific reward signals that provide more informative feedback aligned with the objectives of each role, while retaining a shared team reward to encourage collective success.
+
+
+To explore these challenges, we develop a multi-agent Capture the Flag (CTF) environment in which agents are assigned either offensive or defensive roles. While Capture the Flag may appear to be a relatively simple game, it provides a setting for investigating how agents with different roles and responsibilities can learn behaviours that contribute towards a shared team objective.
+
+
+We implement a sequential learning curriculum using an Advantage Actor-Critic (A2C) framework, in which offensive and defensive policies are trained separately against scripted opponents. Within this framework, we consider four reward structures: sparse team rewards, individual event-based rewards, heuristic reward shaping, and a combination of individual event-based rewards and heuristic reward shaping.
+
+
+The primary objective of this project is to investigate whether the proposed learning framework enables agents to learn effective role-specific behaviours and achieve the shared team objective. We compare learning outcomes across different reward configurations and examine the challenges that arise during training. Although reward design is a central motivation of this project, we interpret our results within the context of the implemented learning curriculum rather than attributing differences in performance exclusively to reward structures.
+
+
+# Background
+
+We build upon the Multi-Agent Particle Environment (MPE) described in Section 11.3.2 of the MARL textbook. MPE provides a two-dimensional simulation framework for studying cooperative and competitive interactions between agents. Its relatively simple movement dynamics and configurable agent interactions make it a suitable foundation for investigating learning in environments with heterogeneous agent roles. We extend MPE to construct a competitive capture-the-flag environment in which agents are assigned distinct offensive and defensive objectives while working toward a shared team objective.
+
+We adopt Advantage Actor-Critic (A2C) within the centralized training and decentralized execution (CTDE) paradigm as our baseline learning approach. Actor-critic methods combine direct policy optimization with value function estimation, using advantage estimates to guide policy updates. Alternative MARL algorithms, such as QMIX, address cooperative learning through the decomposition of a joint action-value function. However, standard QMIX operates under a shared team reward. Given our interest in investigating role-specific reward structures, an actor-critic approach provides a straightforward framework for maintaining separate policies and computing role-specific returns for seekers and guards while incorporating global information through a centralized critic.
+
+Reward shaping is a widely studied approach in reinforcement learning that introduces auxiliary reward signals to provide agents with additional guidance during training. Ng et al investigate the use of reward shaping, including distance-based and subgoal-based heuristics, to facilitate learning. However, they also demonstrate that improperly designed shaping rewards can alter the optimal policy and incentivize unintended behaviours.
+
+In environments with heterogeneous agent roles, reward design presents an additional challenge, as behaviours that are desirable for one role may not be relevant to another. In our capture-the-flag environment, seekers must navigate toward and retrieve the opposing team's flag, whereas guards must prevent opposing seekers from successfully capturing their own flag. This motivates our investigation of reward structures that incorporate event-based and heuristic auxiliary rewards, aggregated at the role level, alongside a shared team reward.
+
+While existing MARL approaches address cooperative learning and credit assignment through mechanisms such as centralized critics, counterfactual baselines, and value function decomposition, our project focuses on reward design in an environment characterized by both cooperation and competition, with heterogeneous roles within each team. Specifically, we investigate learning behaviour under different combinations of shared team rewards and role-specific auxiliary rewards within a sequential training curriculum. The capture-the-flag environment provides a testbed for examining how these reward structures interact with distinct offensive and defensive objectives.
+
+# Model
+
+## Formal Definition
+We formulate our multi-agent capture-the-flag environment as a stochastic game involving both cooperative and competitive interactions. Agents within each team cooperate toward a shared team objective while competing against agents on the opposing team.
+
+The game is defined by 
+
+$$
+\mathcal{G} =
+\left(
+\mathcal{N},
+\mathcal{S},
+{\mathcal{A}i}{i\in\mathcal{N}},
+P,
+{\mathcal{O}i}{i\in\mathcal{N}},
+{R_i}_{i\in\mathcal{N}},
+\gamma
+\right),
+$$
+
+where:
+
+$\mathcal{N}$ is the set of agents.
+
+$\mathcal{S}$ is the global state space of the environment.
+
+$\mathcal{A}_i$ is the action space of agent $i$.
+
+$P(s' \mid s,\mathbf{a})$ is the state transition probability given the current state $s$ and joint action $\mathbf{a}$.
+
+$\mathcal{O}_i$ is the observation space of agent $i$.
+
+$R_i$ is the reward function associated with agent $i$.
+
+$\gamma$ is the discount factor. Throughout our experiments, we set $\gamma=0.99$. Its use in computing discounted returns is discussed in the Solution Algorithm subsection.
+
+We define a set of eight agents, $\mathcal{N}={1,\ldots,8}$, partitioned into two competing teams, $\mathcal{N}_B$ and $\mathcal{N}_R$, representing the blue and red teams, respectively, such that
+
+$$
+\mathcal{N}=\mathcal{N}_B\cup\mathcal{N}_R,
+\qquad
+\mathcal{N}_B\cap\mathcal{N}_R=\emptyset.
+$$
+
+Each team is further partitioned into two distinct roles: seekers and guards. For each team $c\in{B,R}$,
+
+$$
+\mathcal{N}_c =
+\mathcal{N}_{c,S}\cup\mathcal{N}_{c,G},
+$$
+
+where $\mathcal{N}_{c,S}$ and $\mathcal{N}_{c,G}$ denote the sets of seekers and guards, respectively, with
+
+$$
+|\mathcal{N}_{c,S}|=|\mathcal{N}_{c,G}|=2.
+$$
+
+Although agents within a team share an overall objective, their assigned roles introduce different responsibilities and constraints. Seekers contribute offensively by attempting to capture the opposing team's flag, while guards contribute defensively by preventing opposing seekers from capturing their own team's flag. This distinction introduces a role-level credit assignment challenge, as both roles contribute to the same team outcome through fundamentally different behaviours.
+
+## Environment Definition
+
+We extend the Multi-Agent Particle Environment (MPE) to construct a two-dimensional capture-the-flag environment. The environment is represented by a bounded square,
+
+$$
+\mathcal{X}=[-1,1]\times[-1,1],
+$$
+
+which is divided into two territories along the vertical axis. The blue and red territories are defined as
+
+$$
+\mathcal{X}_B =
+{(x,y)\in\mathcal{X}:x<0},
+$$
+
+$$
+\mathcal{X}_R =
+{(x,y)\in\mathcal{X}:x\geq0}.
+$$
+
+Each team is assigned one flag, one spawn zone, and four agents consisting of two seekers and two guards. The initial flag positions are $(-0.4,0)$ and $(0.4,0)$ for the blue and red teams, respectively. The corresponding spawn zone centres are located at $(-0.7,0)$ and $(0.7,0)$. At the beginning of each episode, agents are initialized at randomized positions around their respective spawn zone centres.
+
+Direct communication between agents is disabled, requiring agents to coordinate through their observations and interactions with the environment.
+
+## Action Space and Enviorment Interactions
+
+Following the original MPE framework, all agents share the same discrete action space:
+
+$$
+\mathcal{A}_i =
+{\text{stay},\text{left},\text{right},
+\text{down},\text{up}}.
+$$
+
+Each agent has a default maximum speed of 1 and an acceleration parameter of 3. Flag pickups and tagging are not explicitly represented in the action space. Instead, these interactions occur automatically when the relevant proximity and territory conditions are satisfied.
+
+Seekers: Seekers can move freely across both territories. A seeker $i$ automatically picks up an available opposing flag $f$ when
+
+$$
+|\mathbf{p}_i-\mathbf{p}_f|_2<0.1,
+$$
+
+where $\mathbf{p}_i$ and $\mathbf{p}_f$ denote the positions of the seeker and flag, respectively.
+
+If a seeker is tagged by an opposing guard, it respawns within its own team's spawn zone. If the seeker is carrying a flag at the time of tagging, the flag is dropped at the location where the interaction occurred and becomes available for subsequent pickup.
+
+Guards: Guards are restricted to their own team's territory. Their objective is to defend their team's flag by tagging opposing seekers. A guard $j$ automatically tags an opposing seeker $i$ when both agents are within the guard's territory and
+
+$$
+|\mathbf{p}_j-\mathbf{p}_i|_2<0.1.
+$$
+
+Although all agents share the same discrete movement actions, their assigned roles introduce different movement restrictions, objectives, and interactions with the environment.
+
+## Observation Space
+
+At each timestep, each agent receives a 26-dimensional observation vector consisting of its own position and velocity, the relative positions of its three teammates and four opponents, the relative positions of both flags, and the relative position of its own team's spawn zone. The observation vector also includes two binary indicators representing whether the agent is currently carrying a flag and its assigned role (seeker or guard).
+
+Flag possession status is particularly important for seekers, as their immediate objective changes from navigating toward the opposing team's flag to returning to their own territory once the flag has been retrieved.
+
+Although agents have access to positional information across the entire environment, they do not observe the complete global state. Furthermore, direct communication between agents is disabled, meaning that coordination must emerge through learning based on their individual observations.
+
+## Game Objectives and Termination Conditions
+The overall objective of each team is to capture the opposing team's flag and successfully return it to its own territory while preventing the opposing team from achieving the same objective.
+
+Each episode has three possible outcomes:
+
+- Blue team victory: A blue seeker successfully returns to blue territory while carrying the red flag.
+
+- Red team victory: A red seeker successfully returns to red territory while carrying the blue flag.
+
+- Draw: Neither team successfully captures the opposing team's flag within the maximum episode length.
+
+
+We impose a maximum episode length of $T_{\max}=200$ timesteps to prevent games from continuing indefinitely and to provide a consistent time constraint across experiments.
+
+## Scripted Policy
+
+Rather than training both teams simultaneously, we train the blue team against a scripted red team. This design choice reduces the non-stationarity associated with simultaneous opponent learning and allows us to focus on cooperation and credit assignment between seekers and guards within the learning team.
+
+The scripted agents follow a greedy movement strategy. Given an agent's current position $\mathbf{p}_i$ and target position $\mathbf{p}^{*}$, we define the displacement vector as
+
+$$
+\boldsymbol{\Delta} = \mathbf{p}^{*}-\mathbf{p}_i
+= (\Delta_x,\Delta_y).
+$$
+
+The movement action is determined by
+
+$$
+a_i =
+\begin{cases}
+\text{stay} & \|\boldsymbol{\Delta}\|_2 < 0.05,\\
+\text{right} & |\Delta_x|>|\Delta_y|,\ \Delta_x>0,\\
+\text{left} & |\Delta_x|>|\Delta_y|,\ \Delta_x<0,\\
+\text{up} & |\Delta_x|\leq|\Delta_y|,\ \Delta_y>0,\\
+\text{down} & \text{otherwise}.
+\end{cases}
+$$
+
+The target position depends on the agent's assigned role.
+
+**Scripted seekers:** If the seeker is not carrying a flag, its target is the opposing team's flag. Once the seeker retrieves the flag, its target switches to its own team's spawn zone.
+
+**Scripted guards:** If no opposing seekers are present within the guard's territory, the guard targets its own team's flag. Otherwise, the guard targets the closest intruding seeker, determined using Euclidean distance.
+
+The scripted policies are entirely rule-based and contain no learnable parameters. They provide a baseline opponent against which the learning team's performance can be evaluated. The full implementation is available in the accompanying GitHub repository.
+
+For the rest of our report we assume the red team as the scripted team, while the blue team is the learning team.
+
+
+## Sequential Training Curriculum
+
+Rather than training both role-specific policies simultaneously, we adopt a two-stage sequential training curriculum. Each stage consists of 2,000 episodes with a maximum episode length of 200 timesteps. The same training curriculum is applied across all four reward configurations.
+
+### Stage 1: Seeker Training
+
+During the first stage, we exclusively train the seeker policy while the remaining agents follow scripted policies. Preliminary experiments indicated that the learning agents struggled against full-strength scripted opponents. To facilitate initial exploration and learning, we therefore reduce the maximum speed and acceleration of the opposing agents. Additionally, opposing guards select a uniformly random action with probability 0.5 and follow their scripted policy otherwise.
+
+### Stage 2: Guard Training
+
+During the second stage, the trained seeker policy is frozen, and a guard policy and centralized critic are initialized from scratch. Freezing the seeker policy provides the guards with a fixed offensive teammate policy while learning defensive behaviours.
+
+The speed and acceleration handicaps imposed on the opposing team are retained. However, opposing guards no longer select random actions and instead consistently follow their scripted policy.
+
+Entropy regularization with a coefficient of 0.01 is introduced during guard training to encourage exploration of defensive behaviours and discourage premature convergence to suboptimal policies. Entropy regularization is not applied during seeker training.
+
+The curriculum parameters were selected heuristically based on preliminary training observations rather than through systematic hyperparameter optimization.
+
+# Experiments
+
+## Sparse Team Rewards
+
+We began by conducting an experiment using sparse team rewards, which served as our baseline reward configuration. Under this approach, all agents on the blue team receive a shared reward of $+5$ for a win, $-5$ for a loss, and $0$ otherwise. The red team follows a scripted policy and does not learn.
+
+The sparse team reward function is defined as
+
+$$
+r_{\text{sparse}}(s_t) =
+\begin{cases}
++5, & \text{if the blue team wins},\\
+-5, & \text{if the blue team loses},\\
+0, & \text{otherwise}.
+\end{cases}
+$$
+
+Reward magnitudes of $+5$ and $-5$ were selected instead of $+1$ and $-1$ to increase the magnitude of the terminal reward signal. These values were selected heuristically and were not systematically optimized.
+
+Under this reward structure, agents receive no intermediate feedback regarding their individual contributions to the team's objective. Instead, all agents receive the same reward based solely on the outcome of the episode.
+
+We trained the blue team against the scripted red team for 2,000 episodes to investigate whether agents could learn their respective roles using only a shared team reward. The results of this experiment are presented in the figure below.
+
+```{python}
+#| fig-pos: 'H'
+#| label: fig-sparse-results
+#| fig-cap: "Training performance under sparse team rewards during seeker training (Stage 1) and guard training (Stage 2). All metrics are calculated using a rolling window of 50 episodes."
+#| fig-width: 9
+#| fig-height: 6
+#| echo: false
+
+import pandas as pd
+import matplotlib.pyplot as plt
+
+stage1 = pd.read_csv("Results/sparse_one_head/metrics_stage1.csv")
+stage3 = pd.read_csv("Results/sparse_one_head/metrics_stage2.csv")
+
+window = 50
+
+fig, axes = plt.subplots(2, 2, figsize=(9, 6))
+
+# (a) Stage 1: Blue flag pickups
+axes[0, 0].plot(
+    stage1["episode"],
+    stage1["blue_pickups_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[0, 0].set_title("(a) Stage 1: Flag Pickups")
+axes[0, 0].set_ylabel("Average Blue Pickups")
+
+# (b) Stage 1: Team outcomes
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[0, 1].set_title("(b) Stage 1: Team Outcomes")
+axes[0, 1].set_ylabel("Percentage (%)")
+axes[0, 1].set_ylim(0, 105)
+axes[0, 1].legend(fontsize=8)
+
+# (c) Stage 2: Blue guard tags
+axes[1, 0].plot(
+    stage3["episode"],
+    stage3["blue_tags_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[1, 0].set_title("(c) Stage 3: Successful Tags")
+axes[1, 0].set_ylabel("Average Blue Tags")
+
+# (d) Stage 2: Team outcomes
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[1, 1].set_title("(d) Stage 3: Team Outcomes")
+axes[1, 1].set_ylabel("Percentage (%)")
+axes[1, 1].set_ylim(0, 105)
+axes[1, 1].legend(fontsize=8)
+
+for ax in axes.flat:
+    ax.set_xlabel("Episode")
+    ax.grid(alpha=0.2)
+    ax.set_xlim(1, 2000)
+
+plt.tight_layout()
+plt.show()
 ```
 
-## Introduction
+As shown in @fig-sparse-results, despite receiving only sparse team rewards, agents exhibited improvements in role-specific behaviours. During Stage 1, flag pickups increased considerably, although this did not translate into consistent blue team victories. During Stage 3, successful tags increased alongside a reduction in red team victories and an increase in draws. These observations suggest that meaningful defensive and offensive behaviours can emerge under shared team rewards. However, the blue team struggled to achieve its overall objective, and the influence of the training curriculum prevents us from attributing these outcomes solely to the reward structure.
+
+## Role-Specific Event-Based Rewards
+
+We extend the sparse team reward structure by introducing individual event-based rewards that provide intermediate feedback based on each agent's role and interactions with the environment.
+
+The reward received by agent $i$ at timestep $t$ is defined as
+
+$$
+r_i(t)=r_{\text{sparse}}(t)+r_{\text{event},i}(t),
+$$
+
+where
+
+$$
+r_{\text{event},i}(t)=
+0.1I_{\text{pickup},i}(t)
++0.1I_{\text{tag},i}(t)
+-0.05I_{\text{tagged},i}(t)
+-0.05I_{\text{drop},i}(t).
+$$
+
+Each indicator function takes a value of 1 if the corresponding event occurs for agent $i$ at timestep $t$, and 0 otherwise.
+
+Although event rewards are assigned individually within the environment, they are aggregated by role during training. The reward coefficients were selected heuristically to encourage desirable role-specific behaviours while retaining the shared team objective.
+The results of this experiment are presented in the figure below.
+
+```{python}
+#| fig-pos: 'H'
+#| label: fig-event-results
+#| fig-cap: "Training performance under role-specific event-based during seeker training (Stage 1) and guard training (Stage 2). All metrics are calculated using a rolling window of 50 episodes."
+#| fig-width: 9
+#| fig-height: 6
+#| echo: false
+
+import pandas as pd
+import matplotlib.pyplot as plt
+
+stage1 = pd.read_csv("Results/event_one_head/metrics_stage1.csv")
+stage3 = pd.read_csv("Results/event_one_head/metrics_stage2.csv")
+
+window = 50
+
+fig, axes = plt.subplots(2, 2, figsize=(9, 6))
+
+# (a) Stage 1: Blue flag pickups
+axes[0, 0].plot(
+    stage1["episode"],
+    stage1["blue_pickups_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[0, 0].set_title("(a) Stage 1: Flag Pickups")
+axes[0, 0].set_ylabel("Average Blue Pickups")
+
+# (b) Stage 1: Team outcomes
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[0, 1].set_title("(b) Stage 1: Team Outcomes")
+axes[0, 1].set_ylabel("Percentage (%)")
+axes[0, 1].set_ylim(0, 105)
+axes[0, 1].legend(fontsize=8)
+
+# (c) Stage 2: Blue guard tags
+axes[1, 0].plot(
+    stage3["episode"],
+    stage3["blue_tags_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[1, 0].set_title("(c) Stage 2: Successful Tags")
+axes[1, 0].set_ylabel("Average Blue Tags")
+
+# (d) Stage 2: Team outcomes
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[1, 1].set_title("(d) Stage 2: Team Outcomes")
+axes[1, 1].set_ylabel("Percentage (%)")
+axes[1, 1].set_ylim(0, 105)
+axes[1, 1].legend(fontsize=8)
+
+for ax in axes.flat:
+    ax.set_xlabel("Episode")
+    ax.grid(alpha=0.2)
+    ax.set_xlim(1, 2000)
+
+plt.tight_layout()
+plt.show()
+```
+
+Unlike the sparse reward configuration, the blue seekers did not successfully retrieve the opposing flag throughout seeker training. One possible explanation is that the event-based reward provides positive feedback only upon flag pickup, requiring seekers to first discover this behaviour before receiving the corresponding reward. During guard training, however, successful tags increased considerably, accompanied by a reduction in red team victories and an increase in draws. Although these observations suggest different learning outcomes across roles, we cannot attribute these differences exclusively to the reward structure.
 
 
-## Background
+## Heuristic Rewards
+
+Following the limited offensive performance observed under event-based rewards, we introduced a distance-based heuristic to provide seekers with continuous feedback throughout each episode.
+
+The heuristic divides the seeker's objective into two sequential tasks: retrieving the opposing team's flag and returning toward its own spawn zone. We define the heuristic function for seeker $i$ as
+
+$$
+h_i(t)=
+\begin{cases}
+-\|\mathbf{p}_i(t)-\mathbf{p}_{f_{\mathrm{opp}}}(t)\|_2,
+& \text{if not carrying a flag},\\
+-\|\mathbf{p}_i(t)-\mathbf{p}_{h_i}\|_2,
+& \text{if carrying a flag}.
+\end{cases}
+$$
+
+The resulting reward function is
+
+$$
+r_i(t)=
+\begin{cases}
+r_{\text{sparse}}(t)+0.1h_i(t),
+& \text{if } i \text{ is a seeker},\\
+r_{\text{sparse}}(t),
+& \text{if } i \text{ is a guard}.
+\end{cases}
+$$
+
+As a seeker approaches its current target, the magnitude of its distance-based penalty decreases. Unlike event-based rewards, this approach provides feedback at every timestep. The heuristic was scaled by a manually selected coefficient of $0.1$, while guards continued to receive only the shared team reward.
+
+After training the blue team under this reward configuration we acquired the following results.
+
+```{python}
+#| fig-pos: 'H'
+#| label: fig-heuristic-results
+#| fig-cap: "Training performance under heuristic rewards during seeker training (Stage 1) and guard training (Stage 2). All metrics are calculated using a rolling window of 50 episodes."
+#| fig-width: 9
+#| fig-height: 6
+#| echo: false
+
+import pandas as pd
+import matplotlib.pyplot as plt
+
+stage1 = pd.read_csv("Results/heuristic_one_head/metrics_stage1.csv")
+stage3 = pd.read_csv("Results/heuristic_one_head/metrics_stage2.csv")
+
+window = 50
+
+fig, axes = plt.subplots(2, 2, figsize=(9, 6))
+
+# (a) Stage 1: Blue flag pickups
+axes[0, 0].plot(
+    stage1["episode"],
+    stage1["blue_pickups_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[0, 0].set_title("(a) Stage 1: Flag Pickups")
+axes[0, 0].set_ylabel("Average Blue Pickups")
+
+# (b) Stage 1: Team outcomes
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[0, 1].set_title("(b) Stage 1: Team Outcomes")
+axes[0, 1].set_ylabel("Percentage (%)")
+axes[0, 1].set_ylim(0, 105)
+axes[0, 1].legend(fontsize=8)
+
+# (c) Stage 2: Blue guard tags
+axes[1, 0].plot(
+    stage3["episode"],
+    stage3["blue_tags_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[1, 0].set_title("(c) Stage 2: Successful Tags")
+axes[1, 0].set_ylabel("Average Blue Tags")
+
+# (d) Stage 2: Team outcomes
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[1, 1].set_title("(d) Stage 2: Team Outcomes")
+axes[1, 1].set_ylabel("Percentage (%)")
+axes[1, 1].set_ylim(0, 105)
+axes[1, 1].legend(fontsize=8)
+
+for ax in axes.flat:
+    ax.set_xlabel("Episode")
+    ax.grid(alpha=0.2)
+    ax.set_xlim(1, 2000)
+
+plt.tight_layout()
+plt.show()
+```
+
+As shown in @fig-heuristic-results, flag pickups increased substantially within the first 250 episodes of seeker training, eventually stabilizing at approximately one pickup per episode. The blue team achieved an overall win rate of 71.75%, while the average episode length decreased from approximately 185 to 21 timesteps compared with the earlier experimental configuration.
+
+During guard training, the blue team achieved a win rate of 72.8%, although no sustained improvement in successful tags was observed. One possible explanation is that shorter episodes provided guards with fewer opportunities to engage opposing seekers. While these results are consistent with the intended purpose of the distance-based heuristic, the effects of reward design cannot be isolated from those of the training curriculum.
+
+## Combined Event-Based and Heuristic Rewards
+
+## Combined Rewards
+
+Given the defensive improvements observed under event-based rewards and the offensive improvements observed under heuristic rewards, we explored whether combining these reward structures could improve learning across both roles.
+
+Under this configuration, seekers receive both event-based and distance-based heuristic rewards, while guards receive only event-based rewards in addition to the shared team reward. The resulting reward function is defined as
+
+$$
+r_i(t)=
+\begin{cases}
+r_{\text{sparse}}(t)+r_{\text{event},i}(t)+0.1h_i(t),
+& \text{if } i \text{ is a seeker},\\
+r_{\text{sparse}}(t)+r_{\text{event},i}(t),
+& \text{if } i \text{ is a guard}.
+\end{cases}
+$$
+
+The motivation behind this approach was to provide continuous navigational feedback to seekers while reinforcing desirable role-specific events for both seekers and guards. All agents continue to receive the shared team reward to encourage collective success. The results of this experiment are presented in @fig-combined-results.
+```{python}
+#| fig-pos: 'H'
+#| label: fig-combined-results
+#| fig-cap: "Training performance under combined rewards during seeker training (Stage 1) and guard training (Stage 2). All metrics are calculated using a rolling window of 50 episodes."
+#| fig-width: 9
+#| fig-height: 6
+#| echo: false
+
+import pandas as pd
+import matplotlib.pyplot as plt
+
+stage1 = pd.read_csv("Results/combined_rerun_one_head/metrics_stage1.csv")
+stage3 = pd.read_csv("Results/combined_rerun_one_head/metrics_stage2.csv")
+
+print("Stage 1 shape:", stage1.shape)
+print("Stage 3 shape:", stage3.shape)
+
+print("Stage 1 episode range:",
+      stage1["episode"].min(),
+      stage1["episode"].max())
+
+print("Stage 3 episode range:",
+      stage3["episode"].min(),
+      stage3["episode"].max())
+
+print(stage1.tail())
+
+window = 50
+
+fig, axes = plt.subplots(2, 2, figsize=(9, 6))
+
+# (a) Stage 1: Blue flag pickups
+axes[0, 0].plot(
+    stage1["episode"],
+    stage1["blue_pickups_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[0, 0].set_title("(a) Stage 1: Flag Pickups")
+axes[0, 0].set_ylabel("Average Blue Pickups")
+
+# (b) Stage 1: Team outcomes
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[0, 1].plot(
+    stage1["episode"],
+    stage1["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[0, 1].set_title("(b) Stage 1: Team Outcomes")
+axes[0, 1].set_ylabel("Percentage (%)")
+axes[0, 1].set_ylim(0, 105)
+axes[0, 1].legend(fontsize=8)
+
+# (c) Stage 2: Blue guard tags
+axes[1, 0].plot(
+    stage3["episode"],
+    stage3["blue_tags_this_episode"].rolling(
+        window, min_periods=1
+    ).mean(),
+    color="royalblue"
+)
+
+axes[1, 0].set_title("(c) Stage 3: Successful Tags")
+axes[1, 0].set_ylabel("Average Blue Tags")
+
+# (d) Stage 2: Team outcomes
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["blue_win_rate"],
+    color="royalblue",
+    label="Blue Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["red_win_rate"],
+    color="firebrick",
+    label="Red Wins"
+)
+
+axes[1, 1].plot(
+    stage3["episode"],
+    stage3["draw_rate"],
+    color="gray",
+    label="Draws"
+)
+
+axes[1, 1].set_title("(d) Stage 2: Team Outcomes")
+axes[1, 1].set_ylabel("Percentage (%)")
+axes[1, 1].set_ylim(0, 105)
+axes[1, 1].legend(fontsize=8)
+
+for ax in axes.flat:
+    ax.set_xlabel("Episode")
+    ax.grid(alpha=0.2)
+    ax.set_xlim(1, 2000)
+
+plt.tight_layout()
+plt.show()
+```
+
+As shown in @fig-combined-results, flag pickups increased substantially during the initial stages of seeker training, eventually stabilizing at approximately one pickup per episode. Blue team win rates also increased throughout training, although temporary decreases in performance were observed.
+
+During guard training, successful tags exhibited considerable variability but generally increased over the course of training. The blue team maintained relatively high win rates throughout much of this stage.
+
+These results demonstrate that both offensive and defensive behaviours can emerge under the combined reward configuration within the implemented training curriculum. However, further controlled experiments would be required to establish whether combining reward signals consistently improves learning relative to the individual reward configurations.
+
+# Conclusion
+
+In this project, we developed a role-based multi-agent capture-the-flag environment and implemented an Advantage Actor-Critic learning framework with separate offensive and defensive policies. Through a sequential training curriculum, we investigated learning outcomes under four reward configurations: sparse team rewards, event-based rewards, heuristic reward shaping, and a combination of event-based and heuristic rewards.
+
+Our experiments demonstrate that agents can learn meaningful role-specific behaviours and successfully achieve a shared team objective within the implemented framework. However, learning outcomes varied across reward configurations. In particular, improvements in individual role-specific behaviours, such as flag pickups and successful tags, did not necessarily translate into improved team performance. Although the heuristic and combined reward configurations exhibited promising offensive performance, our experiments do not establish the general superiority of any particular reward structure.
+
+Future work could investigate the independent effects of reward design through controlled ablation studies, systematic hyperparameter analysis, and repeated experiments across multiple random seeds. Evaluating the learned policies against a common set of opponents would also provide a more reliable assessment of their effectiveness and generalizability.
+
+Beyond the empirical findings, an important methodological takeaway from this project is the distinction between developing a learning framework that produces successful behaviours and designing controlled experiments that explain why those behaviours emerge. Through conducting these experiments and reflecting on the feedback received, we gained a greater appreciation for the importance of experimental control, reproducibility, and careful interpretation of results. These considerations will inform our approach to future research, particularly when investigating complex multi-agent learning systems.
+
+# Limitations
 
 
-## Model
+Although our initial objective was to investigate and isolate the effects of reward shaping in a role-based multi-agent environment, our experimental design limits the conclusions that can be drawn regarding the independent effects of reward structures. While the same training curriculum was maintained across all four reward configurations, the observed learning outcomes reflect the interaction between reward design, opponent behaviour, policy initialization, and the sequential training procedure.
 
-## Experiments
+Furthermore, several design choices, including reward coefficients, opponent handicaps, and entropy regularization, were selected heuristically based on preliminary training observations rather than through systematic hyperparameter optimization. Without additional controlled experiments and ablation studies, we cannot determine the independent contributions of these components to the observed learning outcomes.
 
-## Concluson
+Our implementation also employs a single-head centralized critic, which limits role-specific value estimation and credit assignment. Additionally, training exclusively against handicapped scripted opponents limits our ability to assess whether the learned policies generalize to stronger or independently learning opponents.
+
+An important methodological takeaway from this project is the distinction between developing a learning framework that demonstrates successful behaviours and designing controlled experiments that explain why those behaviours emerge. Through conducting these experiments and reflecting on the feedback received, we gained a greater appreciation for the importance of experimental control, reproducibility, and careful interpretation of empirical results. These considerations will inform our approach to future research, particularly when investigating complex multi-agent learning systems.
+
+# References
+
+[1] Stefano V. Albrecht, Filippos Christianos, and Lukas Schäfer.
+*Multi-Agent Reinforcement Learning: Foundations and Modern Approaches*.
+MIT Press, 2024.
+<https://www.marl-book.com/>
+
+[2] Andrew Y. Ng, Daishi Harada, and Stuart Russell.
+"Policy Invariance Under Reward Transformations: Theory and Application to Reward Shaping."
+In *Proceedings of the Sixteenth International Conference on Machine Learning (ICML)*, pp. 278–287, 1999.
+<https://people.eecs.berkeley.edu/~pabbeel/cs287-fa09/readings/NgHaradaRussell-shaping-ICML1999.pdf>

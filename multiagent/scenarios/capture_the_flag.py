@@ -107,32 +107,8 @@ class Scenario(BaseScenario):
             else:
                 agent.color = np.array([0.9, 0.2, 0.2])
 
-        world.previous_potentials = {
-        agent.name: self.potential(agent, world)
-        for agent in world.agents}
-
-        world.current_potentials = world.previous_potentials.copy()
-
-    def seeker_potential(self, agent, world):
-
-        home = world.spawn_zones[agent.team]
-
-        if agent.hasFlag:
-            return -np.linalg.norm(agent.state.p_pos - home)
-
-        enemy_flag = next(
-            flag for flag in world.landmarks
-            if flag.team != agent.team
-        )
-
-        flag_pos = enemy_flag.state.p_pos
-
-        return -(
-            np.linalg.norm(agent.state.p_pos - flag_pos)
-            + np.linalg.norm(flag_pos - home)
-        )
     
-    def old_seeker_potential(self, agent, world):
+    def seeker_potential(self, agent, world):
         if agent.hasFlag:
             target = world.spawn_zones[agent.team]
 
@@ -148,38 +124,7 @@ class Scenario(BaseScenario):
 
         return -distance
     
-    def guard_potential(self, agent, world):
-        own_flag = next(
-            flag for flag in world.landmarks
-            if flag.team == agent.team
-        )
 
-        flag_dist = self.distance(agent, own_flag)
-
-        invaders = [
-            other for other in world.agents
-            if other.team != agent.team
-            and other.role == "seeker"
-            and self.on_territory(other, agent.team)
-        ]
-
-        if invaders:
-            invader_dist = min(
-                self.distance(agent, other)
-                for other in invaders
-            )
-
-            return -0.3 * flag_dist - 0.7 * invader_dist
-
-        return -0.3 * flag_dist
-    
-    def potential(self, agent, world):
-        if world.game_over:
-            return 0.0
-        if agent.role == "seeker":
-            return self.seeker_potential(agent, world)
-
-        return self.guard_potential(agent, world)
 
     def reward(self, agent, world):
 
@@ -211,67 +156,17 @@ class Scenario(BaseScenario):
 
             return base_r + event_r 
         
-        # old heuristic
-        elif reward_mode == "old_heuristic":
-            if agent.role == "seeker":
-                return base_r + 0.1 * self.old_seeker_potential(agent, world)
-            return base_r
-
         # C. Heuristic rewards for seekers
         elif reward_mode == "heuristic":
-            if agent.role != "seeker":
-                return base_r
-            
-            # only using heuristics for seekers.
-            home = world.spawn_zones[agent.team]
-            enemy_flag = next(
-                flag for flag in world.landmarks
-                if flag.team != agent.team
-            )
-
-            # reward seeker based on current objective
-            if agent.hasFlag:
-                distance = np.linalg.norm(agent.state.p_pos - home)
-                navigation_r = 0.3 * (1.0 - distance)
-            else:
-                distance = self.distance(agent, enemy_flag)
-                navigation_r = -0.1 * distance
-
-            # discourage getting close to enemy guards
-            avoidance_r = 0.0
-            for guard in world.agents:
-                if guard.role == "guard" and guard.team != agent.team:
-                    if self.on_territory(agent, guard.team):
-                        guard_dist = self.distance(agent, guard)
-
-                        if guard_dist < 0.25:
-                            avoidance_r -= 0.2 * (1.0 - guard_dist / 0.25)
-
-            return (base_r + navigation_r + avoidance_r)
-        
-        elif reward_mode == "old_combined":
-
-            # Individual event-based rewards
-            event_r = 0.0
-
-            event_r += 0.1 * agent.step_pickup
-            event_r += 0.1 * agent.step_tag
-            event_r -= 0.05 * agent.step_tagged
-            event_r -= 0.05 * agent.step_dropped_flag
-
-            # Individual distance-based heuristic
-            heuristic_r = 0.0
-
             if agent.role == "seeker":
-                heuristic_r = 0.1 * self.old_seeker_potential(agent, world)
-
-            return base_r + event_r + heuristic_r
+                return base_r + 0.1 * self.seeker_potential(agent, world)
+            return base_r
 
                 
         # D. Combined reward: event + extended heuristic
         elif reward_mode == "combined":
 
-            # Individual event rewards (unchanged)
+            # Individual event rewards 
             event_r = 0.0
             event_r += 0.1 * agent.step_pickup
             event_r += 0.1 * agent.step_tag
@@ -279,23 +174,13 @@ class Scenario(BaseScenario):
             event_r -= 0.05 * agent.step_dropped_flag
 
             heuristic_r = 0.0
-            avoidance_r = 0.0
 
+            # Heuristic Reward
             if agent.role == "seeker":
+                heuristic_r = 0.1 * self.seeker_potential(agent, world)
 
-                # Original navigation heuristic (unchanged)
-                heuristic_r = 0.1 * self.old_seeker_potential(agent, world)
 
-                # NEW: Guard avoidance penalty
-                for guard in world.agents:
-                    if guard.role == "guard" and guard.team != agent.team:
-                        if self.on_territory(agent, guard.team):
-                            guard_dist = self.distance(agent, guard)
-
-                            if guard_dist < 0.25:
-                                avoidance_r -= 0.2 * (1.0 - guard_dist / 0.25)
-
-            return base_r + event_r + heuristic_r + avoidance_r
+            return base_r + event_r + heuristic_r 
 
         raise ValueError(f"Unknown reward mode: {reward_mode}")
             
@@ -325,7 +210,7 @@ class Scenario(BaseScenario):
         # Whether this agent is carrying a flag
         has_flag = np.array([float(agent.hasFlag)])
 
-            # Role: seeker = 1, guard = 0
+        # Role: seeker = 1, guard = 0
         role = np.array([float(agent.role == "seeker")])
 
         return np.concatenate(
@@ -338,6 +223,8 @@ class Scenario(BaseScenario):
             + [has_flag, role]
         )
     
+
+
     def distance(self, entity1, entity2):
         return np.linalg.norm(
             entity1.state.p_pos - entity2.state.p_pos
@@ -385,8 +272,6 @@ class Scenario(BaseScenario):
             agent.step_tagged = 0
             agent.step_dropped_flag = 0
 
-        # Store potentials from the previous completed state
-        world.previous_potentials = world.current_potentials.copy()
         
         tagged_seekers = set()
 
@@ -460,9 +345,6 @@ class Scenario(BaseScenario):
         if world.step_count >= world.max_steps and not world.game_over:
             world.game_over = True
             world.winner = None
-        world.current_potentials = {
-        agent.name: self.potential(agent, world)
-        for agent in world.agents}
 
     
     def drop_flag(self, world, seeker):
@@ -478,6 +360,7 @@ class Scenario(BaseScenario):
             seeker.hasFlag = False
             seeker.step_dropped_flag += 1
             world.drop_count[seeker.team] += 1
+
 
     def done(self, agent, world):
         return world.game_over

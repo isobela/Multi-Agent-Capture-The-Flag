@@ -603,7 +603,7 @@ def train_guards(
     blue_tag_history = deque(maxlen=50)
     red_tag_history = deque(maxlen=50)
 
-    path = stage_csv_path(run_dir, 3)
+    path = stage_csv_path(run_dir, 2)
     log_file = open(path, "w", newline="")
     writer = csv.writer(log_file)
 
@@ -762,13 +762,13 @@ def train_guards(
 if __name__ == "__main__":
     run_dir = os.path.join(
         "Results",
-        "sparse_one_head"
+        "combined_rerun_one_head"
     )
 
     os.makedirs(run_dir, exist_ok=True)
 
     seeker_actor = train_seekers(
-        reward_mode="sparse",
+        reward_mode="combined",
         learning_team="blue",
         run_dir=run_dir,
         episodes=2000,
@@ -781,7 +781,7 @@ if __name__ == "__main__":
     )
 
     guard_actor = train_guards(
-        reward_mode="sparse",
+        reward_mode="combined",
         seeker_actor=seeker_actor,
         learning_team="blue",
         run_dir=run_dir,

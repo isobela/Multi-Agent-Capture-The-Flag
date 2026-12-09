@@ -55,13 +55,13 @@ def load_actor(checkpoint_path, obs_dim, action_dim, device):
 def load_team_policy(run_dir, obs_dim, action_dim, device):
     return {
         "seeker": load_actor(
-            os.path.join(run_dir, "stage2_seeker_actor.pth"),
+            os.path.join(run_dir, "stage1_seeker_actor.pth"),
             obs_dim, 
             action_dim,
             device
         ),
         "guard":load_actor(
-            os.path.join(run_dir, "stage3_guard_actor.pth"),
+            os.path.join(run_dir, "stage2_guard_actor.pth"),
             obs_dim, 
             action_dim,
             device
