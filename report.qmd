@@ -672,18 +672,6 @@ import matplotlib.pyplot as plt
 stage1 = pd.read_csv("Results/combined_rerun_one_head/metrics_stage1.csv")
 stage3 = pd.read_csv("Results/combined_rerun_one_head/metrics_stage2.csv")
 
-print("Stage 1 shape:", stage1.shape)
-print("Stage 3 shape:", stage3.shape)
-
-print("Stage 1 episode range:",
-      stage1["episode"].min(),
-      stage1["episode"].max())
-
-print("Stage 3 episode range:",
-      stage3["episode"].min(),
-      stage3["episode"].max())
-
-print(stage1.tail())
 
 window = 50
 
