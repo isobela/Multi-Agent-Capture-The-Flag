@@ -9,10 +9,10 @@ from multiagent.environment import MultiAgentEnv
 import multiagent.scenarios.capture_the_flag as capture_the_flag
 import time
 
-from models.actor import Actor
-from models.critic import Single_Head_Critic
+from networks.actor import Actor
+from networks.critic import Single_Head_Critic
 
-from models.first_scripted_policy import scripted_action
+from scripted_policy.first_scripted_policy import scripted_action
 
 SCRIPTED_SEEKER_MAX_SPEED = 0.4
 SCRIPTED_GUARD_MAX_SPEED = 0.2
@@ -603,7 +603,7 @@ def train_guards(
     blue_tag_history = deque(maxlen=50)
     red_tag_history = deque(maxlen=50)
 
-    path = stage_csv_path(run_dir, 3)
+    path = stage_csv_path(run_dir, 2)
     log_file = open(path, "w", newline="")
     writer = csv.writer(log_file)
 
@@ -761,7 +761,7 @@ def train_guards(
 
 if __name__ == "__main__":
     run_dir = os.path.join(
-        "Results",
+        "Test_Results",
         "sparse_one_head"
     )
 
