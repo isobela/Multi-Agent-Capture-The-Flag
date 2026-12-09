@@ -9,10 +9,10 @@ from multiagent.environment import MultiAgentEnv
 import multiagent.scenarios.capture_the_flag as capture_the_flag
 import time
 
-from models.actor import Actor
-from models.critic import Single_Head_Critic
+from networks.actor import Actor
+from networks.critic import Single_Head_Critic
 
-from models.first_scripted_policy import scripted_action
+from scripted_policy.first_scripted_policy import scripted_action
 
 SCRIPTED_SEEKER_MAX_SPEED = 0.4
 SCRIPTED_GUARD_MAX_SPEED = 0.2

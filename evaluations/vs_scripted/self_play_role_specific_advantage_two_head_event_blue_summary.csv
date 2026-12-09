@@ -1,2 +1,0 @@
-episodes,self_play_role_specific_advantage_two_head_event_blue_wins,scripted_red_wins,self_play_role_specific_advantage_two_head_event_blue_avg_aux_reward,scripted_red_avg_aux_reward,draws,draw_rate,self_play_role_specific_advantage_two_head_event_blue_win_rate,scripted_red_win_rate,dist,reward_mode
-100,0,0,0.0,0.0,100,1.0,0.0,0.0,deterministic,event
