@@ -182,6 +182,15 @@ Each episode has three possible outcomes:
 
 We impose a maximum episode length of $T_{\max}=200$ timesteps to prevent games from continuing indefinitely and to provide a consistent time constraint across experiments.
 
+## Baseline Architecture
+
+As previously mentioned, the baseline framework used for training was the A2C algorithm with CTDE. Each learned actor receives only its own local observation and outputs a categorical distribution over discrete actions. The critic estimates state values during training from a concatenated global observation vector across all agents. A single scalar value estimate is produced from the global state and shared across both seeker and guard roles. One role, seeker or guard, learns per training stage, while teammates and opponents run frozen or scripted policies.
+
+Both actor and critic were implemented as three-layer multilayer perceptrons (MLPs) with two 64-unit hidden layers and ReLU activations. The actor maps local observations through the two hidden layers to form a categorical policy distribution, and the critic maps the concatenated observation into a single scalar value. 
+
+At the end of each episode, discounted returns are computed backward with a discount factor $\gamma$ of 0.99, bootstrapping from the critic’s value estimate on the final observation only when the episode reaches the maximum step limit without terminating early. Advantages are then abstained by subtracting detached critic value estimates from these returns. Parameters are updated once per episode using the Adam optimizer with a learning rate of 0.001 and gradient norm clipping at a maximum norm of 0.5. The active actor is updated using A2C policy-gradient loss, while the critic is updated using MSE-loss between predicted state values and discounted returns for roles with recorded rewards.
+
+
 ## Scripted Policy
 
 Rather than training both teams simultaneously, we train the blue team against a scripted red team. This design choice reduces the non-stationarity associated with simultaneous opponent learning and allows us to focus on cooperation and credit assignment between seekers and guards within the learning team.
