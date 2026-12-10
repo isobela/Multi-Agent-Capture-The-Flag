@@ -7,6 +7,7 @@ execute:
 ---
 
 # Multi-Agent Capture-the-Flag Learning with Role-Specific Policies and Reward Structures
+### Isobel Adams and Simi Bishnu
 
 # Abstract
  
@@ -182,13 +183,74 @@ Each episode has three possible outcomes:
 
 We impose a maximum episode length of $T_{\max}=200$ timesteps to prevent games from continuing indefinitely and to provide a consistent time constraint across experiments.
 
+
 ## Baseline Architecture
 
-As previously mentioned, the baseline framework used for training was the A2C algorithm with CTDE. Each learned actor receives only its own local observation and outputs a categorical distribution over discrete actions. The critic estimates state values during training from a concatenated global observation vector across all agents. A single scalar value estimate is produced from the global state and shared across both seeker and guard roles. One role, seeker or guard, learns per training stage, while teammates and opponents run frozen or scripted policies.
+As previously mentioned, the baseline framework used for training was the A2C algorithm with CTDE. Each learned actor receives only its own local observation and outputs a categorical distribution over discrete actions. Agents belonging to the same role within the learning team share actor parameters. For each role $k \in \{S,G\}$, actions are sampled according to
 
-Both actor and critic were implemented as three-layer multilayer perceptrons (MLPs) with two 64-unit hidden layers and ReLU activations. The actor maps local observations through the two hidden layers to form a categorical policy distribution, and the critic maps the concatenated observation into a single scalar value. 
+$$
+a_{i,t} \sim \pi_{\theta_k}(\cdot \mid o_{i,t}),
+$$
 
-At the end of each episode, discounted returns are computed backward with a discount factor $\gamma$ of 0.99, bootstrapping from the critic’s value estimate on the final observation only when the episode reaches the maximum step limit without terminating early. Advantages are then abstained by subtracting detached critic value estimates from these returns. Parameters are updated once per episode using the Adam optimizer with a learning rate of 0.001 and gradient norm clipping at a maximum norm of 0.5. The active actor is updated using A2C policy-gradient loss, while the critic is updated using MSE-loss between predicted state values and discounted returns for roles with recorded rewards.
+where $\theta_k$ denotes the parameters of the corresponding actor and $o_{i,t}$ denotes the local observation of agent $i$ at timestep $t$.
+
+The critic estimates state values during training from a concatenated global observation vector $\mathbf{o}_t$ across all agents. A single scalar value estimate, $V_\phi(\mathbf{o}_t)$, is produced by the critic. One role, seeker or guard, learns per training stage, while teammates and opponents run frozen or scripted policies.
+
+Both actor and critic were implemented as three-layer multilayer perceptrons (MLPs) with two 64-unit hidden layers and ReLU activations. The actor maps local observations through the two hidden layers to form a categorical policy distribution, and the critic maps the concatenated observation into a single scalar value.
+
+Although rewards are assigned individually within the environment, they are aggregated by role during training. The aggregated reward for role $k$ at timestep $t$ is given by
+
+$$
+r_t^{(k)} =
+r_{\text{sparse}}(t) +
+\sum_{i \in \mathcal{N}_{B,k}}
+\left(r_i(t)-r_{\text{sparse}}(t)\right).
+$$
+
+This ensures that the shared team reward is counted only once, while individual auxiliary rewards are summed across agents belonging to the same role.
+
+At the end of each episode, discounted returns are computed backward with a discount factor $\gamma$ of 0.99 according to
+
+$$
+G_t^{(k)} = r_t^{(k)} + \gamma G_{t+1}^{(k)},
+$$
+
+bootstrapping from the critic's value estimate on the final observation only when the episode reaches the maximum step limit without an environment-defined termination.
+
+Advantages are then obtained by subtracting detached critic value estimates from these returns,
+
+$$
+\hat{A}_t^{(k)} = G_t^{(k)} - V_\phi(\mathbf{o}_t).
+$$
+
+The active actor is updated using the following policy-gradient loss,
+
+$$
+\mathcal{L}_{\text{actor}}^{(k)}
+=
+-\sum_{t=0}^{T-1}
+\sum_{i\in\mathcal{N}_{B,k}}
+\left[
+\hat{A}_t^{(k)}
+\log\pi_{\theta_k}(a_{i,t}\mid o_{i,t})
++
+\beta_k\mathcal{H}(\pi_{\theta_k}(\cdot\mid o_{i,t}))
+\right],
+$$
+
+where $\mathcal{H}$ denotes the entropy of the categorical action distribution, $T$ is the episode length, and $\beta_k$ is the entropy regularization coefficient. We set $\beta_S=0$ during seeker training and $\beta_G=0.01$ during guard training.
+
+The critic is updated using the mean squared error between predicted state values and discounted returns for the active role,
+
+$$
+\mathcal{L}_{\text{critic}}^{(k)}
+=
+\frac{1}{T}
+\sum_{t=0}^{T-1}
+\left(G_t^{(k)}-V_\phi(\mathbf{o}_t)\right)^2.
+$$
+
+Parameters are updated once per episode using the Adam optimizer with a learning rate of 0.001 and gradient norm clipping at a maximum norm of 0.5.
 
 
 ## Scripted Policy
@@ -779,16 +841,6 @@ During guard training, successful tags exhibited considerable variability but ge
 
 These results demonstrate that both offensive and defensive behaviours can emerge under the combined reward configuration within the implemented training curriculum. However, further controlled experiments would be required to establish whether combining reward signals consistently improves learning relative to the individual reward configurations.
 
-# Conclusion
-
-In this project, we developed a role-based multi-agent capture-the-flag environment and implemented an Advantage Actor-Critic learning framework with separate offensive and defensive policies. Through a sequential training curriculum, we investigated learning outcomes under four reward configurations: sparse team rewards, event-based rewards, heuristic reward shaping, and a combination of event-based and heuristic rewards.
-
-Our experiments demonstrate that agents can learn meaningful role-specific behaviours and successfully achieve a shared team objective within the implemented framework. However, learning outcomes varied across reward configurations. In particular, improvements in individual role-specific behaviours, such as flag pickups and successful tags, did not necessarily translate into improved team performance. Although the heuristic and combined reward configurations exhibited promising offensive performance, our experiments do not establish the general superiority of any particular reward structure.
-
-Future work could investigate the independent effects of reward design through controlled ablation studies, systematic hyperparameter analysis, and repeated experiments across multiple random seeds. Evaluating the learned policies against a common set of opponents would also provide a more reliable assessment of their effectiveness and generalizability.
-
-Beyond the empirical findings, an important methodological takeaway from this project is the distinction between developing a learning framework that produces successful behaviours and designing controlled experiments that explain why those behaviours emerge. Through conducting these experiments and reflecting on the feedback received, we gained a greater appreciation for the importance of experimental control, reproducibility, and careful interpretation of results. These considerations will inform our approach to future research, particularly when investigating complex multi-agent learning systems.
-
 # Limitations
 
 
@@ -799,6 +851,16 @@ Furthermore, several design choices, including reward coefficients, opponent han
 Our implementation also employs a single-head centralized critic, which limits role-specific value estimation and credit assignment. Additionally, training exclusively against handicapped scripted opponents limits our ability to assess whether the learned policies generalize to stronger or independently learning opponents.
 
 An important methodological takeaway from this project is the distinction between developing a learning framework that demonstrates successful behaviours and designing controlled experiments that explain why those behaviours emerge. Through conducting these experiments and reflecting on the feedback received, we gained a greater appreciation for the importance of experimental control, reproducibility, and careful interpretation of empirical results. These considerations will inform our approach to future research, particularly when investigating complex multi-agent learning systems.
+
+# Conclusion
+
+In this project, we developed a role-based multi-agent capture-the-flag environment and implemented an Advantage Actor-Critic learning framework with separate offensive and defensive policies. Through a sequential training curriculum, we investigated learning outcomes under four reward configurations: sparse team rewards, event-based rewards, heuristic reward shaping, and a combination of event-based and heuristic rewards.
+
+Our experiments demonstrate that agents can learn meaningful role-specific behaviours and successfully achieve a shared team objective within the implemented framework. However, learning outcomes varied across reward configurations. In particular, improvements in individual role-specific behaviours, such as flag pickups and successful tags, did not necessarily translate into improved team performance. Although the heuristic and combined reward configurations exhibited promising offensive performance, our experiments do not establish the general superiority of any particular reward structure.
+
+Future work could investigate the independent effects of reward design through controlled ablation studies, systematic hyperparameter analysis, and repeated experiments across multiple random seeds. Evaluating the learned policies against a common set of opponents would also provide a more reliable assessment of their effectiveness and generalizability.
+
+Beyond the empirical findings, an important methodological takeaway from this project is the distinction between developing a learning framework that produces successful behaviours and designing controlled experiments that explain why those behaviours emerge. Through conducting these experiments and reflecting on the feedback received, we gained a greater appreciation for the importance of experimental control, reproducibility, and careful interpretation of results. These considerations will inform our approach to future research, particularly when investigating complex multi-agent learning systems.
 
 # References
 

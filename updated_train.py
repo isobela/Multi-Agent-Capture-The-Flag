@@ -762,7 +762,7 @@ def train_guards(
 if __name__ == "__main__":
     run_dir = os.path.join(
         "Results",
-        "combined_rerun_one_head"
+        "any_run"
     )
 
     os.makedirs(run_dir, exist_ok=True)
