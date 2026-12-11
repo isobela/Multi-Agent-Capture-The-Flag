@@ -393,7 +393,7 @@ axes[1, 0].plot(
     color="royalblue"
 )
 
-axes[1, 0].set_title("(c) Stage 3: Successful Tags")
+axes[1, 0].set_title("(c) Stage 2: Successful Tags")
 axes[1, 0].set_ylabel("Average Blue Tags")
 
 # (d) Stage 2: Team outcomes
@@ -418,7 +418,7 @@ axes[1, 1].plot(
     label="Draws"
 )
 
-axes[1, 1].set_title("(d) Stage 3: Team Outcomes")
+axes[1, 1].set_title("(d) Stage 2: Team Outcomes")
 axes[1, 1].set_ylabel("Percentage (%)")
 axes[1, 1].set_ylim(0, 105)
 axes[1, 1].legend(fontsize=8)
@@ -432,7 +432,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-As shown in @fig-sparse-results, despite receiving only sparse team rewards, agents exhibited improvements in role-specific behaviours. During Stage 1, flag pickups increased considerably, although this did not translate into consistent blue team victories. During Stage 3, successful tags increased alongside a reduction in red team victories and an increase in draws. These observations suggest that meaningful defensive and offensive behaviours can emerge under shared team rewards. However, the blue team struggled to achieve its overall objective, and the influence of the training curriculum prevents us from attributing these outcomes solely to the reward structure.
+As shown in @fig-sparse-results, despite receiving only sparse team rewards, agents exhibited improvements in role-specific behaviours. During Stage 1, flag pickups increased considerably, although this did not translate into consistent blue team victories. During Stage 2, successful tags increased alongside a reduction in red team victories and an increase in draws. These observations suggest that meaningful defensive and offensive behaviours can emerge under shared team rewards. However, the blue team struggled to achieve its overall objective, and the influence of the training curriculum prevents us from attributing these outcomes solely to the reward structure.
 
 ## Role-Specific Event-Based Rewards
 
@@ -794,7 +794,7 @@ axes[1, 0].plot(
     color="royalblue"
 )
 
-axes[1, 0].set_title("(c) Stage 3: Successful Tags")
+axes[1, 0].set_title("(c) Stage 2: Successful Tags")
 axes[1, 0].set_ylabel("Average Blue Tags")
 
 # (d) Stage 2: Team outcomes
