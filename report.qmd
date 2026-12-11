@@ -7,7 +7,7 @@ execute:
 ---
 
 # Multi-Agent Capture-the-Flag Learning with Role-Specific Policies and Reward Structures
-### Isobel Adams and Simi Bishnu
+A report by Isobel Adams and Simi Bishnu
 
 # Abstract
  
@@ -24,7 +24,7 @@ As multi-agent reinforcement learning (MARL) continues to develop, increasingly 
 These challenges arise in several real-world applications, including multi-robot coordination, where autonomous robots perform different tasks towards a common objective, and military base defence, where agents with offensive and defensive responsibilities must coordinate to protect strategic assets and achieve team objectives.
 
 
-A common challenge across these scenarios is determining how individual agents contribute to the team's overall success, known as the multi-agent credit assignment problem. When agents receive a shared team reward, it can be difficult to distinguish the contributions of different roles, particularly when agents perform fundamentally different tasks. One potential approach to addressing this challenge is to introduce role-specific reward signals that provide more informative feedback aligned with the objectives of each role, while retaining a shared team reward to encourage collective success.
+A common challenge across these scenarios is determining how individual agents contribute to the team's overall success, known as the multi-agent credit assignment problem. When agents receive a shared team reward, it can be difficult to distinguish the contributions of different roles, particularly when agents perform fundamentally different tasks. One potential approach to addressing this challenge is to introduce role-specific reward signals that provide more informative feedback aligned with the objectives of each role, while keeping a common team reward to ensure the overall team objective is still being encouraged.
 
 
 To explore these challenges, we develop a multi-agent Capture the Flag (CTF) environment in which agents are assigned either offensive or defensive roles. While Capture the Flag may appear to be a relatively simple game, it provides a setting for investigating how agents with different roles and responsibilities can learn behaviours that contribute towards a shared team objective.
@@ -38,9 +38,9 @@ The primary objective of this project is to investigate whether the proposed lea
 
 # Background
 
-We build upon the Multi-Agent Particle Environment (MPE) described in Section 11.3.2 of the MARL textbook. MPE provides a two-dimensional simulation framework for studying cooperative and competitive interactions between agents. Its relatively simple movement dynamics and configurable agent interactions make it a suitable foundation for investigating learning in environments with heterogeneous agent roles. We extend MPE to construct a competitive capture-the-flag environment in which agents are assigned distinct offensive and defensive objectives while working toward a shared team objective.
+We build upon the Multi-Agent Particle Environment (MPE) described in Section 11.3.2 of the MARL textbook. MPE is a two-dimensional simulation environment used to study cooperative and competitive interactions between agents. We chose MPE because of its simple movement actions and the ability to modify how agents interact with one another. We extend this environment to create a competitive capture-the-flag game in which agents have different roles but work toward a shared team objective.
 
-We adopt Advantage Actor-Critic (A2C) within the centralized training and decentralized execution (CTDE) paradigm as our baseline learning approach. Actor-critic methods combine direct policy optimization with value function estimation, using advantage estimates to guide policy updates. Alternative MARL algorithms, such as QMIX, address cooperative learning through the decomposition of a joint action-value function. However, standard QMIX operates under a shared team reward. Given our interest in investigating role-specific reward structures, an actor-critic approach provides a straightforward framework for maintaining separate policies and computing role-specific returns for seekers and guards while incorporating global information through a centralized critic.
+We adopt Advantage Actor-Critic (A2C) within the centralized training and decentralized execution (CTDE) in our framework as our baseline learning approach. Actor-critic methods combine direct policy optimization with value function estimation, using advantage estimates to guide policy updates. Alternative MARL algorithms, such as QMIX, address cooperative learning through the decomposition of a joint action-value function. However, standard QMIX operates under a shared team reward. Given our interest in investigating role-specific reward structures, an actor-critic approach provides a straightforward framework for maintaining separate policies and computing role-specific returns for seekers and guards while incorporating global information through a centralized critic.
 
 Reward shaping is a widely studied approach in reinforcement learning that introduces auxiliary reward signals to provide agents with additional guidance during training. Ng et al investigate the use of reward shaping, including distance-based and subgoal-based heuristics, to facilitate learning. However, they also demonstrate that improperly designed shaping rewards can alter the optimal policy and incentivize unintended behaviours.
 
@@ -129,7 +129,7 @@ $$
 
 Each team is assigned one flag, one spawn zone, and four agents consisting of two seekers and two guards. The initial flag positions are $(-0.4,0)$ and $(0.4,0)$ for the blue and red teams, respectively. The corresponding spawn zone centres are located at $(-0.7,0)$ and $(0.7,0)$. At the beginning of each episode, agents are initialized at randomized positions around their respective spawn zone centres.
 
-Direct communication between agents is disabled, requiring agents to coordinate through their observations and interactions with the environment.
+Direct communication between agents is disabled, requiring agents to coordinate through their observations and interactions with the environment. We chose not to include communication as the enviorment is fully observable.
 
 ## Action Space and Enviorment Interactions
 
@@ -166,8 +166,6 @@ Although all agents share the same discrete movement actions, their assigned rol
 At each timestep, each agent receives a 26-dimensional observation vector consisting of its own position and velocity, the relative positions of its three teammates and four opponents, the relative positions of both flags, and the relative position of its own team's spawn zone. The observation vector also includes two binary indicators representing whether the agent is currently carrying a flag and its assigned role (seeker or guard).
 
 Flag possession status is particularly important for seekers, as their immediate objective changes from navigating toward the opposing team's flag to returning to their own territory once the flag has been retrieved.
-
-Although agents have access to positional information across the entire environment, they do not observe the complete global state. Furthermore, direct communication between agents is disabled, meaning that coordination must emerge through learning based on their individual observations.
 
 ## Game Objectives and Termination Conditions
 The overall objective of each team is to capture the opposing team's flag and successfully return it to its own territory while preventing the opposing team from achieving the same objective.
@@ -835,18 +833,22 @@ plt.tight_layout()
 plt.show()
 ```
 
-As shown in @fig-combined-results, flag pickups increased substantially during the initial stages of seeker training, eventually stabilizing at approximately one pickup per episode. Blue team win rates also increased throughout training, although temporary decreases in performance were observed.
+As shown in @fig-combined-results, flag pickups increased substantially during the early stages of seeker training, eventually reaching approximately one pickup per episode. The blue team win rate also increased, while the percentage of draws decreased. This suggests that the seekers were not only learning to retrieve the opposing team's flag but were also learning to return it to their own territory.
 
-During guard training, successful tags exhibited considerable variability but generally increased over the course of training. The blue team maintained relatively high win rates throughout much of this stage.
+An interesting observation is the sudden decrease in both flag pickups and blue team wins around episode 1550, accompanied by an increase in draws. This may indicate some instability in the learned seeker policy, as the agents temporarily struggled to complete the flag-capture objective. However, performance recovered shortly afterward. Further investigation of individual episodes would be needed to determine what caused this decrease.
 
-These results demonstrate that both offensive and defensive behaviours can emerge under the combined reward configuration within the implemented training curriculum. However, further controlled experiments would be required to establish whether combining reward signals consistently improves learning relative to the individual reward configurations.
+During guard training, the number of successful tags varied considerably but generally increased toward the end of training. Despite this increase, the blue team win rate remained relatively consistent throughout much of this stage, suggesting that an increase in successful tags does not necessarily correspond to an increase in team wins.
+
+Another notable difference between the two training stages is the absence of draws during Stage 2. This may be partially explained by the removal of the scripted opponent handicaps, allowing the opposing seekers to retrieve and return the flag more effectively. Additionally, the blue seekers enter Stage 2 with an already trained policy. Since several changes are made between the two stages, we cannot determine which change is primarily responsible for the decrease in draws.
+
+Overall, both offensive and defensive behaviours emerged under the combined reward configuration. However, performance fluctuated throughout training, and further controlled experiments would be required to determine whether combining these reward signals improves learning relative to the individual reward configurations.
 
 # Limitations
 
 
 Although our initial objective was to investigate and isolate the effects of reward shaping in a role-based multi-agent environment, our experimental design limits the conclusions that can be drawn regarding the independent effects of reward structures. While the same training curriculum was maintained across all four reward configurations, the observed learning outcomes reflect the interaction between reward design, opponent behaviour, policy initialization, and the sequential training procedure.
 
-Furthermore, several design choices, including reward coefficients, opponent handicaps, and entropy regularization, were selected heuristically based on preliminary training observations rather than through systematic hyperparameter optimization. Without additional controlled experiments and ablation studies, we cannot determine the independent contributions of these components to the observed learning outcomes.
+Furthermore, several design choices, including reward coefficients, opponent handicaps, and entropy regularization, were selected heuristically based on preliminary training observations rather than through systematic hyperparameter optimization. Without additional controlled experiments we cannot determine the independent contributions of these components to the observed learning outcomes.
 
 Our implementation also employs a single-head centralized critic, which limits role-specific value estimation and credit assignment. Additionally, training exclusively against handicapped scripted opponents limits our ability to assess whether the learned policies generalize to stronger or independently learning opponents.
 
@@ -858,7 +860,7 @@ In this project, we developed a role-based multi-agent capture-the-flag environm
 
 Our experiments demonstrate that agents can learn meaningful role-specific behaviours and successfully achieve a shared team objective within the implemented framework. However, learning outcomes varied across reward configurations. In particular, improvements in individual role-specific behaviours, such as flag pickups and successful tags, did not necessarily translate into improved team performance. Although the heuristic and combined reward configurations exhibited promising offensive performance, our experiments do not establish the general superiority of any particular reward structure.
 
-Future work could investigate the independent effects of reward design through controlled ablation studies, systematic hyperparameter analysis, and repeated experiments across multiple random seeds. Evaluating the learned policies against a common set of opponents would also provide a more reliable assessment of their effectiveness and generalizability.
+Future work could investigate the independent effects of reward design through controlled experiments, hyperparameter analysis, and repeated experiments across multiple random seeds. Evaluating the learned policies against a common set of opponents would also provide a more reliable assessment of their effectiveness and generalizability.
 
 Beyond the empirical findings, an important methodological takeaway from this project is the distinction between developing a learning framework that produces successful behaviours and designing controlled experiments that explain why those behaviours emerge. Through conducting these experiments and reflecting on the feedback received, we gained a greater appreciation for the importance of experimental control, reproducibility, and careful interpretation of results. These considerations will inform our approach to future research, particularly when investigating complex multi-agent learning systems.
 
